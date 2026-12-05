@@ -193,7 +193,6 @@
       cursor: pointer;
     }
 
-    /* Master Timeline Scrubber Bar */
     .scrubber-bar {
       display: grid;
       grid-template-columns: 330px 1fr;
@@ -422,7 +421,6 @@
       border-radius: 10px;
     }
 
-    /* FX Modal */
     .modal-backdrop {
       position: fixed;
       inset: 0;
@@ -583,7 +581,6 @@
     </div>
   </div>
 
-  <!-- Master Timeline Scrubber -->
   <div class="scrubber-bar">
     <div class="scrubber-label">
       <span>Timeline Scrubber</span>
@@ -598,7 +595,6 @@
     <div id="tracksContainer" class="tracks-container"></div>
   </main>
 
-  <!-- Per-Track FX Modal -->
   <div id="fxModalBackdrop" class="modal-backdrop" aria-hidden="true">
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="fxModalTitle">
       <div class="modal-header">
@@ -689,7 +685,6 @@
       let pixelsPerSec = 60;
       let masterVolume = 1.0;
 
-      // Transport & Recording state
       let isPlaying = false;
       let isRecording = false;
       let playheadSec = 0;
@@ -699,11 +694,9 @@
       let metronomeTimerId = null;
       let nextClickTime = 0;
 
-      // Scrubbing state
       let isScrubbing = false;
       let resumeAfterScrub = false;
 
-      // Active recording state
       let activeRecStream = null;
       let activeRecSource = null;
       let activeRecMeterNode = null;
@@ -712,15 +705,12 @@
       let activeRecTrackId = null;
       let activeRecStartSec = 0;
 
-      // Active playback nodes
       let activeSources = [];
       let activeFxModalTrackId = null;
 
-      // Per-track mic check state
       const micCheckers = new Map();
 
       const tracksContainer = document.getElementById("tracksContainer");
-      const scrubberWrap = document.getElementById("scrubberWrap");
       const scrubberCanvas = document.getElementById("scrubberCanvas");
       const addTrackBtn = document.getElementById("addTrackBtn");
       const exportWavBtn = document.getElementById("exportWavBtn");
@@ -736,7 +726,6 @@
       const zoomVal = document.getElementById("zoomVal");
       const toastEl = document.getElementById("toast");
 
-      // FX modal elements
       const fxModalBackdrop = document.getElementById("fxModalBackdrop");
       const fxModalTitle = document.getElementById("fxModalTitle");
       const closeFxModalBtn = document.getElementById("closeFxModalBtn");
@@ -816,9 +805,7 @@
             const devices = await navigator.mediaDevices.enumerateDevices();
             audioDevices = devices.filter(d => d.kind === "audioinput");
           }
-        } catch (err) {
-          // Ignore permission errors until user explicitly checks/records
-        }
+        } catch (err) {}
         updateAllInputSelects();
       }
 
@@ -851,11 +838,52 @@
           volume: 1.0,
           pan: 0,
           clip: null,
+          undoStack: [],
           fx: defaultFx()
         };
         tracks.push(track);
         renderTracks();
         return track;
+      }
+
+      function pushUndoState(track) {
+        if (!track.undoStack) track.undoStack = [];
+        const snapshot = track.clip
+          ? {
+              buffer: track.clip.buffer,
+              offsetSec: track.clip.offsetSec || 0,
+              peaks: track.clip.peaks
+            }
+          : null;
+        track.undoStack.push(snapshot);
+        if (track.undoStack.length > 25) {
+          track.undoStack.shift();
+        }
+      }
+
+      function revertTrackTake(track) {
+        if (isRecording && activeRecTrackId === track.id) {
+          showToast("Stop recording before using Back.");
+          return;
+        }
+        const resetSec = track.clip ? (track.clip.offsetSec || 0) : 0;
+
+        if (track.undoStack && track.undoStack.length > 0) {
+          const prev = track.undoStack.pop();
+          track.clip = prev
+            ? { buffer: prev.buffer, offsetSec: prev.offsetSec || 0, peaks: prev.peaks }
+            : null;
+        } else {
+          track.clip = null;
+        }
+
+        if (isPlaying) pausePlayback();
+        playheadSec = resetSec;
+        anchorTimeSec = playheadSec;
+        if (audioCtx) anchorCtxTime = audioCtx.currentTime;
+        updateTimecodeDisplay(playheadSec);
+        renderTracks();
+        showToast(`Reverted ${track.name} to ${formatTime(resetSec)}. Ready to re-record.`);
       }
 
       function computePeaks(audioBuffer, numBuckets = 400) {
@@ -1117,7 +1145,6 @@
         drawAllWaveforms();
       }
 
-      // Scrubber bar drag handlers
       scrubberCanvas.addEventListener("mousedown", e => {
         if (isRecording) return;
         const rect = scrubberCanvas.getBoundingClientRect();
@@ -1288,6 +1315,7 @@
         const totalSamples = activeRecChunks.reduce((acc, arr) => acc + arr.length, 0);
 
         if (targetTrack && totalSamples > 0 && audioCtx) {
+          pushUndoState(targetTrack);
           const merged = new Float32Array(totalSamples);
           let offset = 0;
           activeRecChunks.forEach(arr => {
@@ -1304,6 +1332,7 @@
             peaks: computePeaks(buffer)
           };
           setTrackMeter(targetTrack.id, 0);
+          renderTracks();
           showToast(`Recorded ${buffer.duration.toFixed(1)}s on ${targetTrack.name}.`);
         } else if (targetTrack) {
           setTrackMeter(targetTrack.id, 0);
@@ -1402,12 +1431,13 @@
         try {
           const arrayBuf = await file.arrayBuffer();
           const decoded = await ctx.decodeAudioData(arrayBuf);
+          pushUndoState(track);
           track.clip = {
             buffer: decoded,
             offsetSec: getCurrentPlayhead(),
             peaks: computePeaks(decoded)
           };
-          drawAllWaveforms();
+          renderTracks();
           showToast(`Imported "${file.name}" into ${track.name}.`);
         } catch (err) {
           showToast("Could not decode audio file.");
@@ -1584,6 +1614,13 @@
           const header = document.createElement("div");
           header.className = "track-header";
 
+          const backBtn = document.createElement("button");
+          backBtn.className = "btn-icon";
+          backBtn.title = "Undo take & jump back to start to re-record";
+          backBtn.textContent = "↩ Back";
+          backBtn.disabled = !track.clip && (!track.undoStack || track.undoStack.length === 0);
+          backBtn.addEventListener("click", () => revertTrackTake(track));
+
           const nameInput = document.createElement("input");
           nameInput.type = "text";
           nameInput.className = "track-name-input";
@@ -1602,6 +1639,7 @@
             renderTracks();
           });
 
+          header.appendChild(backBtn);
           header.appendChild(nameInput);
           header.appendChild(delBtn);
 
@@ -1856,7 +1894,6 @@
           }
         }
 
-        // Playhead knob on scrubber
         const headX = currentSec * pixelsPerSec;
         ctx.strokeStyle = "#facc15";
         ctx.lineWidth = 2;

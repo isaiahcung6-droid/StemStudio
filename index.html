@@ -2440,7 +2440,7 @@
         drawAllWaveforms();
       }
 
-      function drawBottomSeparateTimeline(widthPx, currentSec, maxSec) {
+      function drawBottomSeparateTimeline(widthPx, maxSec) {
         const heightPx = 44;
         const dpr = window.devicePixelRatio || 1;
         bottomTimelineCanvas.width = widthPx * dpr;
@@ -2469,22 +2469,6 @@
             ctx.fillText(`${s}s`, x + 4, 15);
           }
         }
-
-        const headX = currentSec * pixelsPerSec;
-        ctx.strokeStyle = isRecording ? "#ef4444" : "#facc15";
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(headX, 0);
-        ctx.lineTo(headX, heightPx);
-        ctx.stroke();
-
-        ctx.fillStyle = isRecording ? "#ef4444" : "#facc15";
-        ctx.beginPath();
-        ctx.moveTo(headX - 6, 0);
-        ctx.lineTo(headX + 6, 0);
-        ctx.lineTo(headX, 10);
-        ctx.closePath();
-        ctx.fill();
       }
 
       function drawAllWaveforms() {
@@ -2498,7 +2482,7 @@
         });
 
         const widthPx = Math.max(640, Math.ceil(maxSec * pixelsPerSec));
-        drawBottomSeparateTimeline(widthPx, currentSec, maxSec);
+        drawBottomSeparateTimeline(widthPx, maxSec);
 
         tracks.forEach(track => {
           const canvas = tracksContainer.querySelector(`canvas[data-track-id="${track.id}"]`);

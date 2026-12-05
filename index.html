@@ -525,7 +525,7 @@
       </label>
 
       <label class="control-pill">
-        <span>Master</span>
+        <span>Master Volume</span>
         <input type="range" id="masterVol" min="0" max="1.5" step="0.01" value="1" />
         <span id="masterVolVal">100%</span>
       </label>
@@ -659,7 +659,7 @@
       let activeFxModalTrackId = null;
 
       // Per-track mic check state
-      const micCheckers = new Map(); // trackId -> { stream, ctx, analyser, raf }
+      const micCheckers = new Map();
 
       const tracksContainer = document.getElementById("tracksContainer");
       const addTrackBtn = document.getElementById("addTrackBtn");
@@ -790,7 +790,7 @@
           deviceId: "",
           volume: 1.0,
           pan: 0,
-          clip: null, // { buffer, offsetSec, peaks }
+          clip: null,
           fx: defaultFx()
         };
         tracks.push(track);
@@ -864,7 +864,6 @@
       function buildTrackFxChain(ctx, fx, destinationNode) {
         const inputNode = ctx.createGain();
 
-        // 3-Band EQ
         const lowFilter = ctx.createBiquadFilter();
         lowFilter.type = "lowshelf";
         lowFilter.frequency.value = 120;
@@ -881,7 +880,6 @@
         highFilter.frequency.value = 6000;
         highFilter.gain.value = fx.highGain;
 
-        // Compressor + Makeup Gain
         const compressor = ctx.createDynamicsCompressor();
         compressor.threshold.value = fx.compThreshold;
         compressor.ratio.value = fx.compRatio;
@@ -900,13 +898,11 @@
 
         const postEqNode = makeupGain;
 
-        // Dry path
         const dryGain = ctx.createGain();
         dryGain.gain.value = 1;
         postEqNode.connect(dryGain);
         dryGain.connect(destinationNode);
 
-        // Reverb send
         if (fx.reverbMix > 0) {
           const convolver = ctx.createConvolver();
           convolver.buffer = createImpulseBuffer(ctx, fx.reverbDecay);
@@ -917,7 +913,6 @@
           convolver.connect(destinationNode);
         }
 
-        // Delay send with feedback
         if (fx.delayMix > 0) {
           const delayNode = ctx.createDelay(2.0);
           delayNode.delayTime.value = fx.delayTime;
@@ -1098,7 +1093,6 @@
         activeRecRaw = useRaw;
         activeRecChunks = [];
 
-        // Start playback of other tracks from activeRecStartSec
         stopAllPlaybackNodes();
         playheadSec = activeRecStartSec;
         anchorTimeSec = activeRecStartSec;
@@ -1140,7 +1134,6 @@
 
         scheduleMetronome(ctx, playheadSec);
 
-        // Capture raw PCM samples via ScriptProcessor for clean WAV creation
         const micSource = ctx.createMediaStreamSource(stream);
         const processor = ctx.createScriptProcessor(4096, 1, 1);
         const silentGain = ctx.createGain();
@@ -1327,7 +1320,7 @@
       function encodeWav(audioBuffer) {
         const numChannels = audioBuffer.numberOfChannels;
         const sampleRate = audioBuffer.sampleRate;
-        const format = 1; // PCM
+        const format = 1;
         const bitDepth = 16;
         const numSamples = audioBuffer.length;
         const blockAlign = (numChannels * bitDepth) / 8;
@@ -1671,7 +1664,6 @@
           canvas.className = "timeline-canvas";
           canvas.dataset.trackId = track.id;
 
-          // Allow dragging clip horizontally on timeline
           let draggingClip = false;
           let dragStartX = 0;
           let origOffsetSec = 0;
@@ -1748,7 +1740,6 @@
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           ctx.clearRect(0, 0, widthPx, heightPx);
 
-          // Time grid lines every 1s
           ctx.strokeStyle = "rgba(148, 163, 184, 0.1)";
           ctx.lineWidth = 1;
           ctx.fillStyle = "rgba(148, 163, 184, 0.55)";
@@ -1765,7 +1756,6 @@
             }
           }
 
-          // Center line
           const midY = heightPx * 0.5;
           ctx.strokeStyle = "rgba(148, 163, 184, 0.14)";
           ctx.beginPath();
@@ -1773,7 +1763,6 @@
           ctx.lineTo(widthPx, midY);
           ctx.stroke();
 
-          // Clip box & waveform
           if (track.clip && track.clip.buffer && track.clip.peaks && track.clip.peaks.length > 0) {
             const clipX = (track.clip.offsetSec || 0) * pixelsPerSec;
             const clipW = track.clip.buffer.duration * pixelsPerSec;
@@ -1800,7 +1789,6 @@
             }
           }
 
-          // Live recording highlight
           if (isRecording && activeRecTrackId === track.id) {
             const recStartX = activeRecStartSec * pixelsPerSec;
             const recCurX = currentSec * pixelsPerSec;
@@ -1808,7 +1796,6 @@
             ctx.fillRect(recStartX, 18, Math.max(4, recCurX - recStartX), heightPx - 26);
           }
 
-          // Playhead line
           const headX = currentSec * pixelsPerSec;
           ctx.strokeStyle = isRecording ? "#ef4444" : "#facc15";
           ctx.lineWidth = 2;
@@ -1872,7 +1859,6 @@
 
       window.addEventListener("resize", drawAllWaveforms);
 
-      // Initialize default tracks
       const t1 = createTrack("Track 1");
       t1.armed = true;
       createTrack("Track 2");

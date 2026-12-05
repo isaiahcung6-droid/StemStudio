@@ -51,6 +51,13 @@
 
     .brand {
       display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 3px;
+    }
+
+    .brand-top {
+      display: flex;
       align-items: baseline;
       gap: 10px;
     }
@@ -62,9 +69,27 @@
       color: #fff;
     }
 
-    .brand span {
+    .brand-subtitle {
       font-size: 0.78rem;
       color: var(--muted);
+    }
+
+    .powered-by {
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.35px;
+      background: linear-gradient(90deg, #38bdf8, #4ade80, #facc15, #38bdf8);
+      background-size: 220% auto;
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+      filter: drop-shadow(0 0 8px rgba(56, 189, 248, 0.55)) drop-shadow(0 0 14px rgba(74, 222, 128, 0.28));
+      animation: shinePower 4s linear infinite;
+    }
+
+    @keyframes shinePower {
+      0% { background-position: 0% center; }
+      100% { background-position: 220% center; }
     }
 
     .top-actions {
@@ -430,7 +455,6 @@
       display: grid;
       grid-template-columns: 330px 1fr;
       background: #0e1522;
-      border-bottom: 1px solid var(--border);
       height: 44px;
     }
 
@@ -470,14 +494,6 @@
     #bottomTimelineCanvas {
       display: block;
       height: 44px;
-    }
-
-    footer {
-      background: var(--panel);
-      padding: 8px 16px;
-      text-align: center;
-      font-size: 0.78rem;
-      color: var(--muted);
     }
 
     .modal-backdrop {
@@ -628,8 +644,11 @@
 <body>
   <header>
     <div class="brand">
-      <h1>StemStudio</h1>
-      <span>Multi-Track Recording & Mixing</span>
+      <div class="brand-top">
+        <h1>StemStudio</h1>
+        <span class="brand-subtitle">Multi-Track Recording &amp; Mixing</span>
+      </div>
+      <span class="powered-by">Powered by @Rising Star Music Studio</span>
     </div>
     <div class="top-actions">
       <button id="addTrackBtn" class="btn-primary">+ Add Track</button>
@@ -723,9 +742,6 @@
         <canvas id="bottomTimelineCanvas"></canvas>
       </div>
     </div>
-    <footer>
-      Powered by @Rising Star Music Studio
-    </footer>
   </div>
 
   <div id="exportModalBackdrop" class="modal-backdrop" aria-hidden="true">

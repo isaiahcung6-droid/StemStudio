@@ -421,6 +421,7 @@
       display: block;
       height: 100%;
       min-height: 138px;
+      cursor: ew-resize;
     }
 
     .empty-state {
@@ -786,6 +787,9 @@
       let rafId = null;
       let metronomeTimerId = null;
       let nextClickTime = 0;
+
+      let draggingPlayhead = false;
+      let resumeAfterScrub = false;
 
       let activeRecStream = null;
       let activeRecSource = null;
@@ -1477,6 +1481,25 @@
         updateTimecodeDisplay(playheadSec);
         drawAllWaveforms();
       }
+
+      window.addEventListener("mousemove", e => {
+        if (!draggingPlayhead) return;
+        const activeCanvas = tracksContainer.querySelector(".timeline-canvas");
+        if (!activeCanvas) return;
+        const rect = activeCanvas.getBoundingClientRect();
+        const moveX = Math.max(0, e.clientX - rect.left);
+        scrubToSec(moveX / pixelsPerSec);
+      });
+
+      window.addEventListener("mouseup", () => {
+        if (!draggingPlayhead) return;
+        draggingPlayhead = false;
+        scheduleAutoSave(300);
+        if (resumeAfterScrub) {
+          resumeAfterScrub = false;
+          startPlayback(playheadSec);
+        }
+      });
 
       async function startRecording() {
         if (isRecording) return;
@@ -2303,16 +2326,28 @@
             if (isRecording) return;
             const rect = canvas.getBoundingClientRect();
             const clickX = Math.max(0, e.clientX - rect.left);
+            const headX = getCurrentPlayhead() * pixelsPerSec;
 
-            if (track.clip && track.clip.buffer) {
+            // Drag clip if user grabs inside an existing clip (and not right on top of the playhead line)
+            if (track.clip && track.clip.buffer && Math.abs(clickX - headX) > 7) {
               const startX = (track.clip.offsetSec || 0) * pixelsPerSec;
               const endX = startX + track.clip.buffer.duration * pixelsPerSec;
               if (clickX >= startX && clickX <= endX) {
                 draggingClip = true;
                 dragStartX = e.clientX;
                 origOffsetSec = track.clip.offsetSec || 0;
+                return;
               }
             }
+
+            // Otherwise drag/scrub the yellow playhead directly on this track timeline
+            draggingPlayhead = true;
+            resumeAfterScrub = isPlaying;
+            if (isPlaying) {
+              stopAllPlaybackNodes();
+              isPlaying = false;
+            }
+            scrubToSec(clickX / pixelsPerSec);
           });
 
           window.addEventListener("mousemove", e => {

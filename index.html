@@ -655,12 +655,6 @@
         <input type="range" id="masterVol" min="0" max="1.5" step="0.01" value="1" />
         <span id="masterVolVal">100%</span>
       </label>
-
-      <label class="control-pill">
-        <span>Zoom</span>
-        <input type="range" id="zoomRange" min="25" max="160" step="5" value="60" />
-        <span id="zoomVal">60px/s</span>
-      </label>
     </div>
   </div>
 
@@ -774,7 +768,8 @@
 
       let tracks = [];
       let trackCounter = 0;
-      let pixelsPerSec = 60;
+      const DEFAULT_PIXELS_PER_SEC = 60;
+      let pixelsPerSec = DEFAULT_PIXELS_PER_SEC;
       let masterVolume = 1.0;
       let tempoRate = 1.0;
       let keySemitones = 0;
@@ -836,8 +831,6 @@
       const keySelect = document.getElementById("keySelect");
       const masterVolInput = document.getElementById("masterVol");
       const masterVolVal = document.getElementById("masterVolVal");
-      const zoomRange = document.getElementById("zoomRange");
-      const zoomVal = document.getElementById("zoomVal");
       const toastEl = document.getElementById("toast");
 
       const fxModalBackdrop = document.getElementById("fxModalBackdrop");
@@ -932,7 +925,7 @@
             tempoRate,
             keySemitones,
             masterVolume,
-            pixelsPerSec,
+            pixelsPerSec: DEFAULT_PIXELS_PER_SEC,
             playheadSec
           },
           tracks: serializedTracks
@@ -985,6 +978,7 @@
         const ctx = ensureAudioContext();
         tracks = [];
         trackCounter = 0;
+        pixelsPerSec = DEFAULT_PIXELS_PER_SEC;
 
         if (data.settings) {
           if (typeof data.settings.bpm === "number") bpmInput.value = data.settings.bpm;
@@ -1003,11 +997,6 @@
             masterVolInput.value = masterVolume;
             masterVolVal.textContent = `${Math.round(masterVolume * 100)}%`;
             if (masterGain) masterGain.gain.value = masterVolume;
-          }
-          if (typeof data.settings.pixelsPerSec === "number") {
-            pixelsPerSec = data.settings.pixelsPerSec;
-            zoomRange.value = pixelsPerSec;
-            zoomVal.textContent = `${pixelsPerSec}px/s`;
           }
           if (typeof data.settings.playheadSec === "number") {
             playheadSec = Math.max(0, data.settings.playheadSec);
@@ -2371,6 +2360,7 @@
       }
 
       function drawAllWaveforms() {
+        pixelsPerSec = DEFAULT_PIXELS_PER_SEC;
         const currentSec = getCurrentPlayhead();
         let maxSec = Math.max(20, currentSec + 5);
         tracks.forEach(t => {
@@ -2546,13 +2536,6 @@
         if (masterGain) {
           masterGain.gain.value = masterVolume;
         }
-        scheduleAutoSave(450);
-      });
-
-      zoomRange.addEventListener("input", () => {
-        pixelsPerSec = Number(zoomRange.value);
-        zoomVal.textContent = `${pixelsPerSec}px/s`;
-        drawAllWaveforms();
         scheduleAutoSave(450);
       });
 

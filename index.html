@@ -791,7 +791,7 @@
       let activeRecMeterNode = null;
       let activeRecProcessor = null;
       let activeRecChunks = [];
-      let activeRecTrackId = null;
+      let activeRecTrackIds = [];
       let activeRecStartSec = 0;
 
       let activeSources = [];
@@ -1492,9 +1492,9 @@
 
       async function startRecording() {
         if (isRecording) return;
-        const armedTrack = tracks.find(t => t.armed);
-        if (!armedTrack) {
-          showToast("Arm a track [R] before recording.");
+        const armedTracks = tracks.filter(t => t.armed);
+        if (armedTracks.length === 0) {
+          showToast("Arm at least one track [R] before recording.");
           return;
         }
 
@@ -1503,11 +1503,12 @@
           return;
         }
 
+        const primaryArmed = armedTracks[0];
         const ctx = ensureAudioContext();
-        const useRaw = !!armedTrack.rawInput;
-        const audioConstraints = armedTrack.deviceId
+        const useRaw = !!primaryArmed.rawInput;
+        const audioConstraints = primaryArmed.deviceId
           ? {
-              deviceId: { exact: armedTrack.deviceId },
+              deviceId: { exact: primaryArmed.deviceId },
               echoCancellation: !useRaw,
               noiseSuppression: !useRaw,
               autoGainControl: !useRaw
@@ -1529,7 +1530,7 @@
         await refreshAudioInputs(false);
 
         activeRecStream = stream;
-        activeRecTrackId = armedTrack.id;
+        activeRecTrackIds = armedTracks.map(t => t.id);
         activeRecStartSec = getCurrentPlayhead();
         activeRecChunks = [];
 
@@ -1544,7 +1545,7 @@
         recordBtn.textContent = "⏹ Stop Rec";
 
         tracks.forEach(track => {
-          if (track.id === armedTrack.id) return;
+          if (activeRecTrackIds.includes(track.id)) return;
           if (!track.clip || !track.clip.buffer || !isTrackAudible(track)) return;
           const clipStart = track.clip.offsetSec || 0;
           const clipEnd = clipStart + track.clip.buffer.duration;
@@ -1589,7 +1590,8 @@
             const abs = Math.abs(inputData[i]);
             if (abs > peak) peak = abs;
           }
-          setTrackMeter(activeRecTrackId, Math.min(100, peak * 140));
+          const pct = Math.min(100, peak * 140);
+          activeRecTrackIds.forEach(id => setTrackMeter(id, pct));
         };
 
         micSource.connect(processor);
@@ -1601,7 +1603,8 @@
         activeRecMeterNode = silentGain;
 
         startAnimationLoop();
-        showToast(`Recording on ${armedTrack.name}...`);
+        const namesLabel = armedTracks.map(t => t.name).join(", ");
+        showToast(`Recording on ${namesLabel}...`);
       }
 
       function stopRecording() {
@@ -1627,14 +1630,13 @@
           activeRecStream.getTracks().forEach(t => t.stop());
         }
 
-        const targetTrack = tracks.find(t => t.id === activeRecTrackId);
+        const targetTracks = tracks.filter(t => activeRecTrackIds.includes(t.id));
         const totalSamples = activeRecChunks.reduce((acc, arr) => acc + arr.length, 0);
 
         playheadSec = endSec;
         anchorTimeSec = playheadSec;
 
-        if (targetTrack && totalSamples > 0 && audioCtx) {
-          pushUndoState(targetTrack);
+        if (targetTracks.length > 0 && totalSamples > 0 && audioCtx) {
           const merged = new Float32Array(totalSamples);
           let offset = 0;
           activeRecChunks.forEach(arr => {
@@ -1644,18 +1646,24 @@
 
           const buffer = audioCtx.createBuffer(1, merged.length, audioCtx.sampleRate);
           buffer.getChannelData(0).set(merged);
+          const peaks = computePeaks(buffer);
 
-          targetTrack.clip = {
-            buffer,
-            offsetSec: activeRecStartSec,
-            peaks: computePeaks(buffer)
-          };
-          setTrackMeter(targetTrack.id, 0);
+          targetTracks.forEach(trk => {
+            pushUndoState(trk);
+            trk.clip = {
+              buffer,
+              offsetSec: activeRecStartSec,
+              peaks
+            };
+            setTrackMeter(trk.id, 0);
+          });
+
           renderTracks();
           scheduleAutoSave(150, true);
-          showToast(`Recorded ${buffer.duration.toFixed(1)}s on ${targetTrack.name} (Auto-saved).`);
-        } else if (targetTrack) {
-          setTrackMeter(targetTrack.id, 0);
+          const namesLabel = targetTracks.map(t => t.name).join(", ");
+          showToast(`Recorded ${buffer.duration.toFixed(1)}s on ${namesLabel} (Auto-saved).`);
+        } else {
+          targetTracks.forEach(trk => setTrackMeter(trk.id, 0));
         }
 
         activeRecStream = null;
@@ -1663,7 +1671,7 @@
         activeRecProcessor = null;
         activeRecMeterNode = null;
         activeRecChunks = [];
-        activeRecTrackId = null;
+        activeRecTrackIds = [];
 
         updateTimecodeDisplay(playheadSec);
         drawAllWaveforms();
@@ -2435,7 +2443,7 @@
             }
           }
 
-          if (isRecording && activeRecTrackId === track.id) {
+          if (isRecording && activeRecTrackIds.includes(track.id)) {
             const recStartX = activeRecStartSec * pixelsPerSec;
             const recCurX = currentSec * pixelsPerSec;
             ctx.fillStyle = "rgba(239, 68, 68, 0.22)";

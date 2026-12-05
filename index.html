@@ -354,17 +354,6 @@
       color: var(--accent);
     }
 
-    .btn-save {
-      border-color: #22c55e;
-      color: #bbf7d0;
-      background: #0b2918;
-      font-weight: 600;
-    }
-
-    .btn-save:hover:not(:disabled) {
-      background: #123d24;
-    }
-
     .track-io-row {
       display: flex;
       align-items: center;
@@ -878,6 +867,15 @@
       let activeSources = [];
       let activeFxModalTrackId = null;
 
+      let autoSaveTimer = null;
+      let isAutoSaving = false;
+      let pendingAutoSave = false;
+      let dbInstance = null;
+
+      const DB_NAME = "StemStudioAutoSaveDB";
+      const DB_STORE = "sessions";
+      const DB_KEY = "current_session";
+
       const micCheckers = new Map();
 
       const tracksContainer = document.getElementById("tracksContainer");
@@ -933,6 +931,219 @@
         toastEl.classList.add("show");
         clearTimeout(showToast._t);
         showToast._t = setTimeout(() => toastEl.classList.remove("show"), 2600);
+      }
+
+      function openAutoSaveDB() {
+        return new Promise((resolve, reject) => {
+          if (dbInstance) {
+            resolve(dbInstance);
+            return;
+          }
+          if (!window.indexedDB) {
+            reject(new Error("IndexedDB unavailable"));
+            return;
+          }
+          const req = window.indexedDB.open(DB_NAME, 1);
+          req.onupgradeneeded = () => {
+            const db = req.result;
+            if (!db.objectStoreNames.contains(DB_STORE)) {
+              db.createObjectStore(DB_STORE);
+            }
+          };
+          req.onsuccess = () => {
+            dbInstance = req.result;
+            resolve(dbInstance);
+          };
+          req.onerror = () => reject(req.error);
+        });
+      }
+
+      function buildProjectPayload() {
+        const serializedTracks = tracks.map(t => {
+          let clipData = null;
+          if (t.clip && t.clip.buffer) {
+            const buf = t.clip.buffer;
+            const chData = [];
+            for (let ch = 0; ch < buf.numberOfChannels; ch++) {
+              chData.push(float32ToBase64(buf.getChannelData(ch)));
+            }
+            clipData = {
+              offsetSec: t.clip.offsetSec || 0,
+              sampleRate: buf.sampleRate,
+              numberOfChannels: buf.numberOfChannels,
+              length: buf.length,
+              channelsB64: chData
+            };
+          }
+          return {
+            name: t.name,
+            armed: !!t.armed,
+            muted: !!t.muted,
+            solo: !!t.solo,
+            rawInput: !!t.rawInput,
+            volume: t.volume,
+            pan: t.pan,
+            fx: { ...t.fx },
+            clip: clipData
+          };
+        });
+
+        return {
+          app: "StemStudio",
+          version: 1,
+          savedAt: new Date().toISOString(),
+          settings: {
+            bpm: Number(bpmInput.value) || 120,
+            clickEnabled: !!metronomeToggle.checked,
+            tempoRate,
+            keySemitones,
+            masterVolume,
+            pixelsPerSec,
+            playheadSec
+          },
+          tracks: serializedTracks
+        };
+      }
+
+      async function writeAutoSaveNow(notify = false) {
+        if (isRecording) return;
+        if (isAutoSaving) {
+          pendingAutoSave = true;
+          return;
+        }
+        isAutoSaving = true;
+        try {
+          const db = await openAutoSaveDB();
+          const payload = buildProjectPayload();
+          await new Promise((resolve, reject) => {
+            const tx = db.transaction(DB_STORE, "readwrite");
+            const store = tx.objectStore(DB_STORE);
+            const putReq = store.put(payload, DB_KEY);
+            putReq.onsuccess = () => resolve();
+            putReq.onerror = () => reject(putReq.error);
+          });
+          if (notify) {
+            showToast("Auto-saved");
+          }
+        } catch (err) {
+          // Ignore storage errors silently during background auto-save
+        } finally {
+          isAutoSaving = false;
+          if (pendingAutoSave) {
+            pendingAutoSave = false;
+            writeAutoSaveNow(false);
+          }
+        }
+      }
+
+      function scheduleAutoSave(delayMs = 450, notify = false) {
+        clearTimeout(autoSaveTimer);
+        autoSaveTimer = setTimeout(() => {
+          writeAutoSaveNow(notify);
+        }, delayMs);
+      }
+
+      async function applyProjectData(data, labelMsg = null) {
+        if (!data || !Array.isArray(data.tracks)) return false;
+
+        if (isRecording) stopRecording();
+        if (isPlaying) pausePlayback();
+
+        const ctx = ensureAudioContext();
+        tracks = [];
+        trackCounter = 0;
+
+        if (data.settings) {
+          if (typeof data.settings.bpm === "number") bpmInput.value = data.settings.bpm;
+          if (typeof data.settings.clickEnabled === "boolean") metronomeToggle.checked = data.settings.clickEnabled;
+          if (typeof data.settings.tempoRate === "number") {
+            tempoRate = data.settings.tempoRate;
+            tempoRange.value = tempoRate;
+            tempoVal.textContent = `${Math.round(tempoRate * 100)}%`;
+          }
+          if (typeof data.settings.keySemitones === "number") {
+            keySemitones = data.settings.keySemitones;
+            keySelect.value = String(keySemitones);
+          }
+          if (typeof data.settings.masterVolume === "number") {
+            masterVolume = data.settings.masterVolume;
+            masterVolInput.value = masterVolume;
+            masterVolVal.textContent = `${Math.round(masterVolume * 100)}%`;
+            if (masterGain) masterGain.gain.value = masterVolume;
+          }
+          if (typeof data.settings.pixelsPerSec === "number") {
+            pixelsPerSec = data.settings.pixelsPerSec;
+            zoomRange.value = pixelsPerSec;
+            zoomVal.textContent = `${pixelsPerSec}px/s`;
+          }
+          if (typeof data.settings.playheadSec === "number") {
+            playheadSec = Math.max(0, data.settings.playheadSec);
+            anchorTimeSec = playheadSec;
+            updateTimecodeDisplay(playheadSec);
+          }
+        }
+
+        data.tracks.forEach(item => {
+          trackCounter += 1;
+          let clipObj = null;
+          if (item.clip && Array.isArray(item.clip.channelsB64) && item.clip.channelsB64.length > 0) {
+            const numCh = item.clip.numberOfChannels || item.clip.channelsB64.length;
+            const sr = item.clip.sampleRate || ctx.sampleRate;
+            const decodedArrays = item.clip.channelsB64.map(b64 => base64ToFloat32(b64));
+            const len = item.clip.length || decodedArrays[0].length;
+            const audioBuf = ctx.createBuffer(numCh, len, sr);
+            for (let ch = 0; ch < numCh; ch++) {
+              audioBuf.getChannelData(ch).set(decodedArrays[ch].subarray(0, len));
+            }
+            clipObj = {
+              buffer: audioBuf,
+              offsetSec: item.clip.offsetSec || 0,
+              peaks: computePeaks(audioBuf)
+            };
+          }
+
+          tracks.push({
+            id: `trk-${trackCounter}`,
+            name: item.name || `Track ${trackCounter}`,
+            armed: !!item.armed,
+            muted: !!item.muted,
+            solo: !!item.solo,
+            rawInput: item.rawInput !== undefined ? !!item.rawInput : true,
+            deviceId: "",
+            volume: typeof item.volume === "number" ? item.volume : 1.0,
+            pan: typeof item.pan === "number" ? item.pan : 0,
+            clip: clipObj,
+            undoStack: [],
+            fx: { ...defaultFx(), ...(item.fx || {}) }
+          });
+        });
+
+        renderTracks();
+        if (labelMsg) {
+          showToast(labelMsg);
+        }
+        return true;
+      }
+
+      async function restoreAutoSavedSession() {
+        try {
+          const db = await openAutoSaveDB();
+          const savedData = await new Promise((resolve, reject) => {
+            const tx = db.transaction(DB_STORE, "readonly");
+            const store = tx.objectStore(DB_STORE);
+            const getReq = store.get(DB_KEY);
+            getReq.onsuccess = () => resolve(getReq.result || null);
+            getReq.onerror = () => reject(getReq.error);
+          });
+
+          if (savedData && Array.isArray(savedData.tracks) && savedData.tracks.length > 0) {
+            await applyProjectData(savedData, "Auto-saved session restored");
+            return true;
+          }
+        } catch (err) {
+          // Fall back to default starter tracks
+        }
+        return false;
       }
 
       function defaultFx() {
@@ -1011,7 +1222,7 @@
         });
       }
 
-      function createTrack(name) {
+      function createTrack(name, skipAutoSave = false) {
         trackCounter += 1;
         const track = {
           id: `trk-${trackCounter}`,
@@ -1029,6 +1240,7 @@
         };
         tracks.push(track);
         renderTracks();
+        if (!skipAutoSave) scheduleAutoSave(300);
         return track;
       }
 
@@ -1068,6 +1280,7 @@
         if (audioCtx) anchorCtxTime = audioCtx.currentTime;
         updateTimecodeDisplay(playheadSec);
         renderTracks();
+        scheduleAutoSave(250, true);
         showToast(`${track.name} reset to ${formatTime(resetSec)}. Ready to re-record.`);
       }
 
@@ -1310,6 +1523,7 @@
         stopAllPlaybackNodes();
         updateTimecodeDisplay(playheadSec);
         drawAllWaveforms();
+        scheduleAutoSave(300);
       }
 
       function stopTransport() {
@@ -1324,6 +1538,7 @@
         stopAllPlaybackNodes();
         updateTimecodeDisplay(0);
         drawAllWaveforms();
+        scheduleAutoSave(300);
       }
 
       function scrubToSec(targetSec) {
@@ -1358,6 +1573,7 @@
       window.addEventListener("mouseup", () => {
         if (!draggingBottomTimeline) return;
         draggingBottomTimeline = false;
+        scheduleAutoSave(300);
         if (resumeAfterScrub) {
           resumeAfterScrub = false;
           startPlayback(playheadSec);
@@ -1504,6 +1720,9 @@
         const targetTrack = tracks.find(t => t.id === activeRecTrackId);
         const totalSamples = activeRecChunks.reduce((acc, arr) => acc + arr.length, 0);
 
+        playheadSec = endSec;
+        anchorTimeSec = playheadSec;
+
         if (targetTrack && totalSamples > 0 && audioCtx) {
           pushUndoState(targetTrack);
           const merged = new Float32Array(totalSamples);
@@ -1523,7 +1742,8 @@
           };
           setTrackMeter(targetTrack.id, 0);
           renderTracks();
-          showToast(`Recorded ${buffer.duration.toFixed(1)}s on ${targetTrack.name}.`);
+          scheduleAutoSave(150, true);
+          showToast(`Recorded ${buffer.duration.toFixed(1)}s on ${targetTrack.name} (Auto-saved).`);
         } else if (targetTrack) {
           setTrackMeter(targetTrack.id, 0);
         }
@@ -1535,7 +1755,6 @@
         activeRecChunks = [];
         activeRecTrackId = null;
 
-        playheadSec = endSec;
         updateTimecodeDisplay(playheadSec);
         drawAllWaveforms();
       }
@@ -1632,7 +1851,8 @@
             track.name = cleanName;
           }
           renderTracks();
-          showToast(`Loaded "${file.name}" into ${track.name}.`);
+          scheduleAutoSave(200, true);
+          showToast(`Loaded "${file.name}" into ${track.name} (Auto-saved).`);
         } catch (err) {
           showToast("Could not decode audio file.");
         }
@@ -1698,51 +1918,7 @@
         if (isPlaying) pausePlayback();
 
         showToast("Saving project file...");
-        const serializedTracks = tracks.map(t => {
-          let clipData = null;
-          if (t.clip && t.clip.buffer) {
-            const buf = t.clip.buffer;
-            const chData = [];
-            for (let ch = 0; ch < buf.numberOfChannels; ch++) {
-              chData.push(float32ToBase64(buf.getChannelData(ch)));
-            }
-            clipData = {
-              offsetSec: t.clip.offsetSec || 0,
-              sampleRate: buf.sampleRate,
-              numberOfChannels: buf.numberOfChannels,
-              length: buf.length,
-              channelsB64: chData
-            };
-          }
-          return {
-            name: t.name,
-            armed: !!t.armed,
-            muted: !!t.muted,
-            solo: !!t.solo,
-            rawInput: !!t.rawInput,
-            volume: t.volume,
-            pan: t.pan,
-            fx: { ...t.fx },
-            clip: clipData
-          };
-        });
-
-        const projectPayload = {
-          app: "StemStudio",
-          version: 1,
-          savedAt: new Date().toISOString(),
-          settings: {
-            bpm: Number(bpmInput.value) || 120,
-            clickEnabled: !!metronomeToggle.checked,
-            tempoRate,
-            keySemitones,
-            masterVolume,
-            pixelsPerSec,
-            playheadSec
-          },
-          tracks: serializedTracks
-        };
-
+        const projectPayload = buildProjectPayload();
         const jsonBlob = new Blob([JSON.stringify(projectPayload)], { type: "application/json" });
         await saveBlobToComputer(jsonBlob, "StemStudio-Project.stemstudio.json", "application/json", "json");
       }
@@ -1757,93 +1933,11 @@
             return;
           }
 
-          if (isRecording) stopRecording();
-          if (isPlaying) pausePlayback();
-
-          const ctx = ensureAudioContext();
-          tracks = [];
-          trackCounter = 0;
-
-          if (data.settings) {
-            if (typeof data.settings.bpm === "number") bpmInput.value = data.settings.bpm;
-            if (typeof data.settings.clickEnabled === "boolean") metronomeToggle.checked = data.settings.clickEnabled;
-            if (typeof data.settings.tempoRate === "number") {
-              tempoRate = data.settings.tempoRate;
-              tempoRange.value = tempoRate;
-              tempoVal.textContent = `${Math.round(tempoRate * 100)}%`;
-            }
-            if (typeof data.settings.keySemitones === "number") {
-              keySemitones = data.settings.keySemitones;
-              keySelect.value = String(keySemitones);
-            }
-            if (typeof data.settings.masterVolume === "number") {
-              masterVolume = data.settings.masterVolume;
-              masterVolInput.value = masterVolume;
-              masterVolVal.textContent = `${Math.round(masterVolume * 100)}%`;
-              if (masterGain) masterGain.gain.value = masterVolume;
-            }
-            if (typeof data.settings.pixelsPerSec === "number") {
-              pixelsPerSec = data.settings.pixelsPerSec;
-              zoomRange.value = pixelsPerSec;
-              zoomVal.textContent = `${pixelsPerSec}px/s`;
-            }
-            if (typeof data.settings.playheadSec === "number") {
-              playheadSec = Math.max(0, data.settings.playheadSec);
-              anchorTimeSec = playheadSec;
-              updateTimecodeDisplay(playheadSec);
-            }
-          }
-
-          data.tracks.forEach(item => {
-            trackCounter += 1;
-            let clipObj = null;
-            if (item.clip && Array.isArray(item.clip.channelsB64) && item.clip.channelsB64.length > 0) {
-              const numCh = item.clip.numberOfChannels || item.clip.channelsB64.length;
-              const sr = item.clip.sampleRate || ctx.sampleRate;
-              const decodedArrays = item.clip.channelsB64.map(b64 => base64ToFloat32(b64));
-              const len = item.clip.length || decodedArrays[0].length;
-              const audioBuf = ctx.createBuffer(numCh, len, sr);
-              for (let ch = 0; ch < numCh; ch++) {
-                audioBuf.getChannelData(ch).set(decodedArrays[ch].subarray(0, len));
-              }
-              clipObj = {
-                buffer: audioBuf,
-                offsetSec: item.clip.offsetSec || 0,
-                peaks: computePeaks(audioBuf)
-              };
-            }
-
-            tracks.push({
-              id: `trk-${trackCounter}`,
-              name: item.name || `Track ${trackCounter}`,
-              armed: !!item.armed,
-              muted: !!item.muted,
-              solo: !!item.solo,
-              rawInput: item.rawInput !== undefined ? !!item.rawInput : true,
-              deviceId: "",
-              volume: typeof item.volume === "number" ? item.volume : 1.0,
-              pan: typeof item.pan === "number" ? item.pan : 0,
-              clip: clipObj,
-              undoStack: [],
-              fx: { ...defaultFx(), ...(item.fx || {}) }
-            });
-          });
-
-          renderTracks();
-          showToast(`Opened project "${file.name}".`);
+          await applyProjectData(data, `Opened project "${file.name}".`);
+          scheduleAutoSave(200);
         } catch (err) {
           showToast("Failed to load project file.");
         }
-      }
-
-      async function saveTrackFile(track) {
-        if (!track.clip || !track.clip.buffer) {
-          showToast(`No audio on ${track.name} to save.`);
-          return;
-        }
-        const wavBlob = encodeWav(track.clip.buffer);
-        const safeName = (track.name || "Track").replace(/[^a-zA-Z0-9_-]+/g, "_");
-        await saveBlobToComputer(wavBlob, `${safeName}.wav`, "audio/wav", "wav");
       }
 
       function encodeWav(audioBuffer) {
@@ -2058,6 +2152,7 @@
         fxModalBackdrop.setAttribute("aria-hidden", "true");
         activeFxModalTrackId = null;
         renderTracks();
+        scheduleAutoSave(300, true);
       }
 
       Object.entries(fxControls).forEach(([key, cfg]) => {
@@ -2066,6 +2161,7 @@
           const trk = tracks.find(t => t.id === activeFxModalTrackId);
           if (trk) {
             trk.fx[key] = Number(cfg.el.value);
+            scheduleAutoSave(450);
           }
         });
       });
@@ -2085,6 +2181,7 @@
           cfg.el.value = v;
           cfg.valEl.textContent = cfg.fmt(v);
         });
+        scheduleAutoSave(300, true);
         showToast(`Reset FX on ${trk.name}.`);
       });
 
@@ -2119,6 +2216,7 @@
           nameInput.value = track.name;
           nameInput.addEventListener("change", () => {
             track.name = nameInput.value.trim() || track.name;
+            scheduleAutoSave(300);
           });
 
           const delBtn = document.createElement("button");
@@ -2129,6 +2227,7 @@
             stopMicCheck(track.id);
             tracks = tracks.filter(t => t.id !== track.id);
             renderTracks();
+            scheduleAutoSave(300);
           });
 
           header.appendChild(backBtn);
@@ -2145,6 +2244,7 @@
           armBtn.addEventListener("click", () => {
             track.armed = !track.armed;
             renderTracks();
+            scheduleAutoSave(300);
           });
 
           const muteBtn = document.createElement("button");
@@ -2154,6 +2254,7 @@
           muteBtn.addEventListener("click", () => {
             track.muted = !track.muted;
             renderTracks();
+            scheduleAutoSave(300);
           });
 
           const soloBtn = document.createElement("button");
@@ -2163,6 +2264,7 @@
           soloBtn.addEventListener("click", () => {
             track.solo = !track.solo;
             renderTracks();
+            scheduleAutoSave(300);
           });
 
           const rawBtn = document.createElement("button");
@@ -2172,6 +2274,7 @@
           rawBtn.addEventListener("click", () => {
             track.rawInput = !track.rawInput;
             renderTracks();
+            scheduleAutoSave(300);
           });
 
           const fxBtn = document.createElement("button");
@@ -2196,19 +2299,12 @@
           });
           loadBtn.addEventListener("click", () => fileInput.click());
 
-          const saveBtn = document.createElement("button");
-          saveBtn.className = "btn-icon btn-save";
-          saveBtn.textContent = "Save";
-          saveBtn.title = "Save Single Track Audio (.WAV)";
-          saveBtn.addEventListener("click", () => saveTrackFile(track));
-
           btns.appendChild(armBtn);
           btns.appendChild(muteBtn);
           btns.appendChild(soloBtn);
           btns.appendChild(rawBtn);
           btns.appendChild(fxBtn);
           btns.appendChild(loadBtn);
-          btns.appendChild(saveBtn);
           btns.appendChild(fileInput);
 
           const ioRow = document.createElement("div");
@@ -2262,6 +2358,7 @@
           volSlider.addEventListener("input", () => {
             track.volume = Number(volSlider.value);
             volLabel.lastChild.textContent = `${Math.round(track.volume * 100)}%`;
+            scheduleAutoSave(450);
           });
           volBox.appendChild(volLabel);
           volBox.appendChild(volSlider);
@@ -2280,6 +2377,7 @@
           panSlider.addEventListener("input", () => {
             track.pan = Number(panSlider.value);
             panLabel.lastChild.textContent = formatPan(track.pan);
+            scheduleAutoSave(450);
           });
           panBox.appendChild(panLabel);
           panBox.appendChild(panSlider);
@@ -2327,7 +2425,9 @@
           });
 
           window.addEventListener("mouseup", () => {
+            if (!draggingClip) return;
             draggingClip = false;
+            scheduleAutoSave(300);
           });
 
           timeline.appendChild(canvas);
@@ -2505,7 +2605,7 @@
         const file = e.target.files[0];
         let target = tracks.find(t => t.armed) || tracks[0];
         if (!target) {
-          target = createTrack();
+          target = createTrack(undefined, true);
         }
         importAudioFile(target, file);
         e.target.value = "";
@@ -2529,6 +2629,9 @@
         }
       });
 
+      metronomeToggle.addEventListener("change", () => scheduleAutoSave(300));
+      bpmInput.addEventListener("change", () => scheduleAutoSave(300));
+
       tempoRange.addEventListener("input", () => {
         const wasPlaying = isPlaying && !isRecording;
         const curSec = getCurrentPlayhead();
@@ -2540,6 +2643,7 @@
         } else {
           drawAllWaveforms();
         }
+        scheduleAutoSave(450);
       });
 
       keySelect.addEventListener("change", () => {
@@ -2550,6 +2654,7 @@
         if (wasPlaying) {
           startPlayback(playheadSec);
         }
+        scheduleAutoSave(300);
       });
 
       masterVolInput.addEventListener("input", () => {
@@ -2558,21 +2663,33 @@
         if (masterGain) {
           masterGain.gain.value = masterVolume;
         }
+        scheduleAutoSave(450);
       });
 
       zoomRange.addEventListener("input", () => {
         pixelsPerSec = Number(zoomRange.value);
         zoomVal.textContent = `${pixelsPerSec}px/s`;
         drawAllWaveforms();
+        scheduleAutoSave(450);
       });
 
       window.addEventListener("resize", drawAllWaveforms);
+      window.addEventListener("beforeunload", () => {
+        if (!isRecording) {
+          writeAutoSaveNow(false);
+        }
+      });
 
-      const t1 = createTrack("Track 1");
-      t1.armed = true;
-      createTrack("Track 2");
-      refreshAudioInputs(false);
-      updateTimecodeDisplay(0);
+      (async () => {
+        const restored = await restoreAutoSavedSession();
+        if (!restored) {
+          const t1 = createTrack("Track 1", true);
+          t1.armed = true;
+          createTrack("Track 2", true);
+        }
+        refreshAudioInputs(false);
+        updateTimecodeDisplay(playheadSec);
+      })();
     })();
   </script>
 </body>

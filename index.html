@@ -690,7 +690,7 @@
   <div id="fxModalBackdrop" class="modal-backdrop" aria-hidden="true">
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="fxModalTitle">
       <div class="modal-header">
-        <h2 id="fxModalTitle">Track Effects</h2>
+        <h2 id="fxModalTitle">FX(Mixing)</h2>
         <button id="closeFxModalBtn">✕</button>
       </div>
 
@@ -757,7 +757,7 @@
       </div>
 
       <div class="modal-footer">
-        <button id="resetFxBtn">Reset Track FX</button>
+        <button id="resetFxBtn">Reset FX(Mixing)</button>
         <button id="doneFxBtn" class="btn-primary">Done</button>
       </div>
     </div>
@@ -2058,7 +2058,7 @@
 
       function openFxModal(track) {
         activeFxModalTrackId = track.id;
-        fxModalTitle.textContent = `Effects — ${track.name}`;
+        fxModalTitle.textContent = `FX(Mixing) — ${track.name}`;
         Object.entries(fxControls).forEach(([key, cfg]) => {
           const v = track.fx[key];
           cfg.el.value = v;
@@ -2103,7 +2103,7 @@
           cfg.valEl.textContent = cfg.fmt(v);
         });
         scheduleAutoSave(300, true);
-        showToast(`Reset FX on ${trk.name}.`);
+        showToast(`Reset FX(Mixing) on ${trk.name}.`);
       });
 
       function renderTracks() {
@@ -2200,8 +2200,8 @@
 
           const fxBtn = document.createElement("button");
           fxBtn.className = `btn-icon btn-fx ${isFxActive(track.fx) ? "has-fx" : ""}`;
-          fxBtn.textContent = "FX";
-          fxBtn.title = "Track Effects";
+          fxBtn.textContent = "FX(Mixing)";
+          fxBtn.title = "Track Effects & Mixing";
           fxBtn.addEventListener("click", () => openFxModal(track));
 
           const loadBtn = document.createElement("button");
@@ -2328,7 +2328,6 @@
             const clickX = Math.max(0, e.clientX - rect.left);
             const headX = getCurrentPlayhead() * pixelsPerSec;
 
-            // Drag clip if user grabs inside an existing clip (and not right on top of the playhead line)
             if (track.clip && track.clip.buffer && Math.abs(clickX - headX) > 7) {
               const startX = (track.clip.offsetSec || 0) * pixelsPerSec;
               const endX = startX + track.clip.buffer.duration * pixelsPerSec;
@@ -2340,7 +2339,6 @@
               }
             }
 
-            // Otherwise drag/scrub the yellow playhead directly on this track timeline
             draggingPlayhead = true;
             resumeAfterScrub = isPlaying;
             if (isPlaying) {

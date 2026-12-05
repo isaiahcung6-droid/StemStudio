@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>StemStudio — Multi-Track Recording & Mixing</title>
+  <script src="https://cdn.jsdelivr.net/npm/lamejs@1.2.1/lame.min.js"></script>
   <style>
     :root {
       --bg: #0b0f17;
@@ -317,6 +318,17 @@
       color: var(--accent);
     }
 
+    .btn-save {
+      border-color: #22c55e;
+      color: #bbf7d0;
+      background: #0b2918;
+      font-weight: 600;
+    }
+
+    .btn-save:hover:not(:disabled) {
+      background: #123d24;
+    }
+
     .track-io-row {
       display: flex;
       align-items: center;
@@ -398,46 +410,55 @@
       bottom: 0;
       z-index: 20;
       background: var(--panel);
-      border-top: 2px solid var(--border);
-      box-shadow: 0 -10px 28px rgba(0, 0, 0, 0.55);
+      border-top: 1px solid var(--border);
       display: flex;
       flex-direction: column;
     }
 
-    .standalone-scrubber {
-      padding: 8px 16px 10px;
+    .separate-timeline-bar {
+      display: grid;
+      grid-template-columns: 330px 1fr;
       background: #0e1522;
       border-bottom: 1px solid var(--border);
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
+      height: 44px;
     }
 
-    .standalone-scrubber-top {
+    @media (max-width: 820px) {
+      .separate-timeline-bar {
+        grid-template-columns: 1fr;
+        height: auto;
+      }
+    }
+
+    .separate-timeline-label {
       display: flex;
       align-items: center;
       justify-content: space-between;
+      padding: 0 12px;
+      background: var(--panel-2);
+      border-right: 1px solid var(--border);
       font-size: 0.76rem;
       color: var(--muted);
     }
 
-    .standalone-scrubber-track {
+    @media (max-width: 820px) {
+      .separate-timeline-label {
+        border-right: none;
+        border-bottom: 1px solid var(--border);
+        padding: 6px 12px;
+      }
+    }
+
+    .separate-timeline-wrap {
       position: relative;
-      height: 28px;
-      background: #090e17;
-      border: 1px solid var(--border);
-      border-radius: 999px;
-      padding: 0 10px;
-      display: flex;
-      align-items: center;
+      overflow-x: auto;
+      background: #0b1019;
       cursor: ew-resize;
     }
 
-    .standalone-scrubber-track input[type="range"] {
-      width: 100%;
-      margin: 0;
-      accent-color: #facc15;
-      cursor: ew-resize;
+    #bottomTimelineCanvas {
+      display: block;
+      height: 44px;
     }
 
     footer {
@@ -476,6 +497,10 @@
       box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6);
     }
 
+    .modal-sm {
+      max-width: 360px;
+    }
+
     .modal-header {
       display: flex;
       align-items: center;
@@ -487,6 +512,29 @@
     .modal-header h2 {
       margin: 0;
       font-size: 1rem;
+    }
+
+    .export-format-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .export-option-btn {
+      padding: 14px 12px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      border-radius: 9px;
+      font-weight: 700;
+      font-size: 0.95rem;
+    }
+
+    .export-option-btn small {
+      font-weight: 400;
+      font-size: 0.74rem;
+      color: var(--muted);
     }
 
     .fx-grid {
@@ -545,7 +593,7 @@
 
     .status-toast {
       position: fixed;
-      bottom: 92px;
+      bottom: 86px;
       right: 14px;
       background: var(--panel-2);
       border: 1px solid var(--accent);
@@ -576,7 +624,7 @@
       <button id="addTrackBtn" class="btn-primary">+ Add Track</button>
       <button id="loadAudioBtn" title="Load MP3 / WAV / Audio File">Load File</button>
       <input id="globalLoadInput" type="file" accept="audio/*,.mp3,.wav,.ogg,.m4a,.aac" style="display:none;" />
-      <button id="exportWavBtn" class="btn-success">Export Mix (.WAV)</button>
+      <button id="exportMixBtn" class="btn-success">Export Mix</button>
     </div>
   </header>
 
@@ -652,18 +700,37 @@
   </main>
 
   <div class="bottom-dock">
-    <div class="standalone-scrubber">
-      <div class="standalone-scrubber-top">
-        <span>Bottom Timeline Scrubber (Standalone)</span>
-        <span id="scrubberRangeLabel">00:00.00 / 00:30.00</span>
+    <div class="separate-timeline-bar">
+      <div class="separate-timeline-label">
+        <span>Bottom Timeline</span>
+        <span>Drag to Move</span>
       </div>
-      <div class="standalone-scrubber-track">
-        <input id="bottomScrubberSlider" type="range" min="0" max="30" step="0.05" value="0" aria-label="Bottom Timeline Scrubber" />
+      <div class="separate-timeline-wrap">
+        <canvas id="bottomTimelineCanvas"></canvas>
       </div>
     </div>
     <footer>
       Powered by @Rising Star Music Studio
     </footer>
+  </div>
+
+  <div id="exportModalBackdrop" class="modal-backdrop" aria-hidden="true">
+    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="exportModalTitle">
+      <div class="modal-header">
+        <h2 id="exportModalTitle">Export Mix Format</h2>
+        <button id="closeExportModalBtn">✕</button>
+      </div>
+      <div class="export-format-grid">
+        <button id="exportChooseWavBtn" class="export-option-btn btn-primary">
+          <span>WAV</span>
+          <small>Lossless (.wav)</small>
+        </button>
+        <button id="exportChooseMp3Btn" class="export-option-btn btn-success">
+          <span>MP3</span>
+          <small>Compressed (.mp3)</small>
+        </button>
+      </div>
+    </div>
   </div>
 
   <div id="fxModalBackdrop" class="modal-backdrop" aria-hidden="true">
@@ -767,7 +834,7 @@
       let metronomeTimerId = null;
       let nextClickTime = 0;
 
-      let isScrubbingBottom = false;
+      let draggingBottomTimeline = false;
       let resumeAfterScrub = false;
 
       let activeRecStream = null;
@@ -784,12 +851,15 @@
       const micCheckers = new Map();
 
       const tracksContainer = document.getElementById("tracksContainer");
-      const bottomScrubberSlider = document.getElementById("bottomScrubberSlider");
-      const scrubberRangeLabel = document.getElementById("scrubberRangeLabel");
+      const bottomTimelineCanvas = document.getElementById("bottomTimelineCanvas");
       const addTrackBtn = document.getElementById("addTrackBtn");
       const loadAudioBtn = document.getElementById("loadAudioBtn");
       const globalLoadInput = document.getElementById("globalLoadInput");
-      const exportWavBtn = document.getElementById("exportWavBtn");
+      const exportMixBtn = document.getElementById("exportMixBtn");
+      const exportModalBackdrop = document.getElementById("exportModalBackdrop");
+      const closeExportModalBtn = document.getElementById("closeExportModalBtn");
+      const exportChooseWavBtn = document.getElementById("exportChooseWavBtn");
+      const exportChooseMp3Btn = document.getElementById("exportChooseMp3Btn");
       const playBtn = document.getElementById("playBtn");
       const stopBtn = document.getElementById("stopBtn");
       const recordBtn = document.getElementById("recordBtn");
@@ -829,7 +899,7 @@
         toastEl.textContent = msg;
         toastEl.classList.add("show");
         clearTimeout(showToast._t);
-        showToast._t = setTimeout(() => toastEl.classList.remove("show"), 2400);
+        showToast._t = setTimeout(() => toastEl.classList.remove("show"), 2600);
       }
 
       function defaultFx() {
@@ -1232,24 +1302,29 @@
         drawAllWaveforms();
       }
 
-      bottomScrubberSlider.addEventListener("mousedown", () => {
+      bottomTimelineCanvas.addEventListener("mousedown", e => {
         if (isRecording) return;
-        isScrubbingBottom = true;
+        const rect = bottomTimelineCanvas.getBoundingClientRect();
+        const clickX = Math.max(0, e.clientX - rect.left);
+        draggingBottomTimeline = true;
         resumeAfterScrub = isPlaying;
         if (isPlaying) {
           stopAllPlaybackNodes();
           isPlaying = false;
         }
+        scrubToSec(clickX / pixelsPerSec);
       });
 
-      bottomScrubberSlider.addEventListener("input", () => {
-        if (isRecording) return;
-        scrubToSec(Number(bottomScrubberSlider.value) || 0);
+      window.addEventListener("mousemove", e => {
+        if (!draggingBottomTimeline) return;
+        const rect = bottomTimelineCanvas.getBoundingClientRect();
+        const moveX = Math.max(0, e.clientX - rect.left);
+        scrubToSec(moveX / pixelsPerSec);
       });
 
       window.addEventListener("mouseup", () => {
-        if (!isScrubbingBottom) return;
-        isScrubbingBottom = false;
+        if (!draggingBottomTimeline) return;
+        draggingBottomTimeline = false;
         if (resumeAfterScrub) {
           resumeAfterScrub = false;
           startPlayback(playheadSec);
@@ -1530,22 +1605,50 @@
         }
       }
 
-      function saveTrackFile(track) {
+      async function saveBlobToComputer(blob, filename, mimeType, ext) {
+        if (typeof window.showSaveFilePicker === "function") {
+          try {
+            const handle = await window.showSaveFilePicker({
+              suggestedName: filename,
+              types: [
+                {
+                  description: `${ext.toUpperCase()} Audio File`,
+                  accept: { [mimeType]: [`.${ext}`] }
+                }
+              ]
+            });
+            const writable = await handle.createWritable();
+            await writable.write(blob);
+            await writable.close();
+            showToast(`Saved ${filename} to computer.`);
+            return;
+          } catch (err) {
+            if (err && err.name === "AbortError") {
+              showToast("Save cancelled.");
+              return;
+            }
+          }
+        }
+
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showToast(`Saved ${filename}`);
+      }
+
+      async function saveTrackFile(track) {
         if (!track.clip || !track.clip.buffer) {
           showToast(`No audio on ${track.name} to save.`);
           return;
         }
         const wavBlob = encodeWav(track.clip.buffer);
-        const url = URL.createObjectURL(wavBlob);
         const safeName = (track.name || "Track").replace(/[^a-zA-Z0-9_-]+/g, "_");
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `${safeName}.wav`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-        showToast(`Saved ${safeName}.wav`);
+        await saveBlobToComputer(wavBlob, `${safeName}.wav`, "audio/wav", "wav");
       }
 
       function encodeWav(audioBuffer) {
@@ -1598,11 +1701,53 @@
         return new Blob([buffer], { type: "audio/wav" });
       }
 
-      async function exportMixWav() {
+      function floatTo16BitPcm(float32Array) {
+        const pcm = new Int16Array(float32Array.length);
+        for (let i = 0; i < float32Array.length; i++) {
+          let s = Math.max(-1, Math.min(1, float32Array[i]));
+          pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+        }
+        return pcm;
+      }
+
+      function encodeMp3(audioBuffer, kbps = 192) {
+        if (!window.lamejs || !window.lamejs.Mp3Encoder) {
+          return null;
+        }
+        const channels = Math.min(2, audioBuffer.numberOfChannels);
+        const sampleRate = audioBuffer.sampleRate;
+        const encoder = new window.lamejs.Mp3Encoder(channels, sampleRate, kbps);
+
+        const leftPcm = floatTo16BitPcm(audioBuffer.getChannelData(0));
+        const rightPcm = channels > 1
+          ? floatTo16BitPcm(audioBuffer.getChannelData(1))
+          : leftPcm;
+
+        const mp3Chunks = [];
+        const blockSize = 1152;
+
+        for (let i = 0; i < leftPcm.length; i += blockSize) {
+          const leftChunk = leftPcm.subarray(i, i + blockSize);
+          const encoded = channels > 1
+            ? encoder.encodeBuffer(leftChunk, rightPcm.subarray(i, i + blockSize))
+            : encoder.encodeBuffer(leftChunk);
+          if (encoded && encoded.length > 0) {
+            mp3Chunks.push(new Uint8Array(encoded));
+          }
+        }
+
+        const flushed = encoder.flush();
+        if (flushed && flushed.length > 0) {
+          mp3Chunks.push(new Uint8Array(flushed));
+        }
+
+        return new Blob(mp3Chunks, { type: "audio/mp3" });
+      }
+
+      async function renderMixedBuffer() {
         const audibleClips = tracks.filter(t => t.clip && t.clip.buffer && isTrackAudible(t));
         if (audibleClips.length === 0) {
-          showToast("No audible clips to export.");
-          return;
+          return null;
         }
 
         const combinedRate = tempoRate * getSemitoneRate();
@@ -1640,19 +1785,57 @@
           src.start(Math.max(0, track.clip.offsetSec || 0));
         });
 
-        showToast("Rendering stereo .WAV mix...");
-        const renderedBuffer = await offlineCtx.startRendering();
-        const wavBlob = encodeWav(renderedBuffer);
-        const url = URL.createObjectURL(wavBlob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = "StemStudio-Mix.wav";
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-        showToast("Exported StemStudio-Mix.wav");
+        return await offlineCtx.startRendering();
       }
+
+      function openExportModal() {
+        const hasAudible = tracks.some(t => t.clip && t.clip.buffer && isTrackAudible(t));
+        if (!hasAudible) {
+          showToast("No audible clips to export.");
+          return;
+        }
+        exportModalBackdrop.classList.add("open");
+        exportModalBackdrop.setAttribute("aria-hidden", "false");
+      }
+
+      function closeExportModal() {
+        exportModalBackdrop.classList.remove("open");
+        exportModalBackdrop.setAttribute("aria-hidden", "true");
+      }
+
+      exportMixBtn.addEventListener("click", openExportModal);
+      closeExportModalBtn.addEventListener("click", closeExportModal);
+      exportModalBackdrop.addEventListener("click", e => {
+        if (e.target === exportModalBackdrop) closeExportModal();
+      });
+
+      exportChooseWavBtn.addEventListener("click", async () => {
+        closeExportModal();
+        showToast("Rendering stereo .WAV mix...");
+        const rendered = await renderMixedBuffer();
+        if (!rendered) {
+          showToast("No audible clips to export.");
+          return;
+        }
+        await saveBlobToComputer(encodeWav(rendered), "StemStudio-Mix.wav", "audio/wav", "wav");
+      });
+
+      exportChooseMp3Btn.addEventListener("click", async () => {
+        closeExportModal();
+        showToast("Rendering & encoding .MP3 mix...");
+        const rendered = await renderMixedBuffer();
+        if (!rendered) {
+          showToast("No audible clips to export.");
+          return;
+        }
+        const mp3Blob = encodeMp3(rendered, 192);
+        if (mp3Blob) {
+          await saveBlobToComputer(mp3Blob, "StemStudio-Mix.mp3", "audio/mp3", "mp3");
+        } else {
+          await saveBlobToComputer(encodeWav(rendered), "StemStudio-Mix.wav", "audio/wav", "wav");
+          showToast("MP3 encoder unavailable; saved StemStudio-Mix.wav instead.");
+        }
+      });
 
       function openFxModal(track) {
         activeFxModalTrackId = track.id;
@@ -1810,9 +1993,9 @@
           loadBtn.addEventListener("click", () => fileInput.click());
 
           const saveBtn = document.createElement("button");
-          saveBtn.className = "btn-icon";
+          saveBtn.className = "btn-icon btn-save";
           saveBtn.textContent = "Save";
-          saveBtn.title = "Save Track Audio (.WAV)";
+          saveBtn.title = "Save Single Track Audio (.WAV)";
           saveBtn.addEventListener("click", () => saveTrackFile(track));
 
           btns.appendChild(armBtn);
@@ -1952,25 +2135,65 @@
         drawAllWaveforms();
       }
 
-      function syncBottomScrubber(currentSec, maxSec) {
-        bottomScrubberSlider.max = String(maxSec);
-        bottomScrubberSlider.value = String(Math.min(maxSec, Math.max(0, currentSec)));
-        scrubberRangeLabel.textContent = `${formatTime(currentSec)} / ${formatTime(maxSec)}`;
+      function drawBottomSeparateTimeline(widthPx, currentSec, maxSec) {
+        const heightPx = 44;
+        const dpr = window.devicePixelRatio || 1;
+        bottomTimelineCanvas.width = widthPx * dpr;
+        bottomTimelineCanvas.height = heightPx * dpr;
+        bottomTimelineCanvas.style.width = `${widthPx}px`;
+        bottomTimelineCanvas.style.height = `${heightPx}px`;
+
+        const ctx = bottomTimelineCanvas.getContext("2d");
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, widthPx, heightPx);
+
+        ctx.fillStyle = "#0b1019";
+        ctx.fillRect(0, 0, widthPx, heightPx);
+
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.16)";
+        ctx.fillStyle = "rgba(148, 163, 184, 0.72)";
+        ctx.font = "11px ui-monospace, Menlo, monospace";
+
+        for (let s = 0; s <= Math.ceil(maxSec); s++) {
+          const x = s * pixelsPerSec;
+          ctx.beginPath();
+          ctx.moveTo(x, 0);
+          ctx.lineTo(x, heightPx);
+          ctx.stroke();
+          if (s % 5 === 0) {
+            ctx.fillText(`${s}s`, x + 4, 15);
+          }
+        }
+
+        const headX = currentSec * pixelsPerSec;
+        ctx.strokeStyle = isRecording ? "#ef4444" : "#facc15";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(headX, 0);
+        ctx.lineTo(headX, heightPx);
+        ctx.stroke();
+
+        ctx.fillStyle = isRecording ? "#ef4444" : "#facc15";
+        ctx.beginPath();
+        ctx.moveTo(headX - 6, 0);
+        ctx.lineTo(headX + 6, 0);
+        ctx.lineTo(headX, 10);
+        ctx.closePath();
+        ctx.fill();
       }
 
       function drawAllWaveforms() {
         const currentSec = getCurrentPlayhead();
-        let maxSec = Math.max(30, currentSec + 5);
+        let maxSec = Math.max(20, currentSec + 5);
         tracks.forEach(t => {
           if (t.clip && t.clip.buffer) {
             const endSec = (t.clip.offsetSec || 0) + t.clip.buffer.duration;
-            if (endSec + 5 > maxSec) maxSec = endSec + 5;
+            if (endSec + 4 > maxSec) maxSec = endSec + 4;
           }
         });
 
-        syncBottomScrubber(currentSec, maxSec);
-
         const widthPx = Math.max(640, Math.ceil(maxSec * pixelsPerSec));
+        drawBottomSeparateTimeline(widthPx, currentSec, maxSec);
 
         tracks.forEach(track => {
           const canvas = tracksContainer.querySelector(`canvas[data-track-id="${track.id}"]`);
@@ -2083,8 +2306,6 @@
         importAudioFile(target, file);
         e.target.value = "";
       });
-
-      exportWavBtn.addEventListener("click", exportMixWav);
 
       playBtn.addEventListener("click", () => {
         if (isPlaying) {

@@ -142,7 +142,7 @@
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
+      gap: 10px;
     }
 
     .transport-group {
@@ -188,9 +188,15 @@
     }
 
     .control-pill input[type="range"] {
-      width: 85px;
+      width: 78px;
       accent-color: var(--accent);
       cursor: pointer;
+    }
+
+    .control-pill select {
+      padding: 3px 7px;
+      font-size: 0.78rem;
+      border-radius: 5px;
     }
 
     .scrubber-bar {
@@ -568,6 +574,43 @@
       </label>
 
       <label class="control-pill">
+        <span>Tempo</span>
+        <input type="range" id="tempoRange" min="0.7" max="1.3" step="0.01" value="1" />
+        <span id="tempoVal">100%</span>
+      </label>
+
+      <label class="control-pill">
+        <span>Key</span>
+        <select id="keySelect" title="Key Change (Semitones)">
+          <option value="-12">-12 (1 Oct Down)</option>
+          <option value="-11">-11</option>
+          <option value="-10">-10</option>
+          <option value="-9">-9</option>
+          <option value="-8">-8</option>
+          <option value="-7">-7</option>
+          <option value="-6">-6</option>
+          <option value="-5">-5</option>
+          <option value="-4">-4</option>
+          <option value="-3">-3</option>
+          <option value="-2">-2</option>
+          <option value="-1">-1</option>
+          <option value="0" selected>0 (Original)</option>
+          <option value="1">+1</option>
+          <option value="2">+2</option>
+          <option value="3">+3</option>
+          <option value="4">+4</option>
+          <option value="5">+5</option>
+          <option value="6">+6</option>
+          <option value="7">+7</option>
+          <option value="8">+8</option>
+          <option value="9">+9</option>
+          <option value="10">+10</option>
+          <option value="11">+11</option>
+          <option value="12">+12 (1 Oct Up)</option>
+        </select>
+      </label>
+
+      <label class="control-pill">
         <span>Master Volume</span>
         <input type="range" id="masterVol" min="0" max="1.5" step="0.01" value="1" />
         <span id="masterVolVal">100%</span>
@@ -684,6 +727,8 @@
       let trackCounter = 0;
       let pixelsPerSec = 60;
       let masterVolume = 1.0;
+      let tempoRate = 1.0;
+      let keySemitones = 0;
 
       let isPlaying = false;
       let isRecording = false;
@@ -720,6 +765,9 @@
       const timecodeEl = document.getElementById("timecode");
       const metronomeToggle = document.getElementById("metronomeToggle");
       const bpmInput = document.getElementById("bpmInput");
+      const tempoRange = document.getElementById("tempoRange");
+      const tempoVal = document.getElementById("tempoVal");
+      const keySelect = document.getElementById("keySelect");
       const masterVolInput = document.getElementById("masterVol");
       const masterVolVal = document.getElementById("masterVolVal");
       const zoomRange = document.getElementById("zoomRange");
@@ -780,6 +828,10 @@
           fx.compRatio !== 4 ||
           fx.compThreshold !== -18
         );
+      }
+
+      function getSemitoneRate() {
+        return Math.pow(2, keySemitones / 12);
       }
 
       function ensureAudioContext() {
@@ -918,7 +970,8 @@
       function getCurrentPlayhead() {
         if (!isPlaying) return playheadSec;
         const ctx = ensureAudioContext();
-        return Math.max(0, anchorTimeSec + (ctx.currentTime - anchorCtxTime));
+        const rateFactor = isRecording ? 1 : tempoRate;
+        return Math.max(0, anchorTimeSec + (ctx.currentTime - anchorCtxTime) * rateFactor);
       }
 
       function updateTimecodeDisplay(sec) {
@@ -1033,11 +1086,12 @@
 
       function scheduleMetronome(ctx, fromPlayheadSec) {
         if (!metronomeToggle.checked) return;
-        const bpm = Math.max(40, Math.min(240, Number(bpmInput.value) || 120));
-        const beatSec = 60 / bpm;
+        const baseBpm = Math.max(40, Math.min(240, Number(bpmInput.value) || 120));
+        const effectiveBpm = baseBpm * (isRecording ? 1 : tempoRate);
+        const beatSec = 60 / effectiveBpm;
         const firstBeatIndex = Math.ceil(fromPlayheadSec / beatSec);
         const firstBeatPlayheadSec = firstBeatIndex * beatSec;
-        nextClickTime = ctx.currentTime + Math.max(0, firstBeatPlayheadSec - fromPlayheadSec);
+        nextClickTime = ctx.currentTime + Math.max(0, (firstBeatPlayheadSec - fromPlayheadSec) / (isRecording ? 1 : tempoRate));
 
         const lookaheadSec = 0.12;
         const scheduleAhead = () => {
@@ -1071,16 +1125,19 @@
         isPlaying = true;
         playBtn.textContent = "⏸ Pause";
 
+        const combinedRate = tempoRate * getSemitoneRate();
+
         tracks.forEach(track => {
           if (!track.clip || !track.clip.buffer || !isTrackAudible(track)) return;
           const clipStart = track.clip.offsetSec || 0;
-          const clipDuration = track.clip.buffer.duration;
+          const clipDuration = track.clip.buffer.duration / tempoRate;
           const clipEnd = clipStart + clipDuration;
 
           if (playheadSec >= clipEnd) return;
 
           const src = ctx.createBufferSource();
           src.buffer = track.clip.buffer;
+          src.playbackRate.value = combinedRate;
 
           const trackGain = ctx.createGain();
           trackGain.gain.value = track.volume;
@@ -1098,10 +1155,10 @@
           trackGain.connect(masterGain);
 
           if (playheadSec < clipStart) {
-            const delaySec = clipStart - playheadSec;
+            const delaySec = (clipStart - playheadSec) / tempoRate;
             src.start(ctx.currentTime + delaySec, 0);
           } else {
-            const bufferOffset = playheadSec - clipStart;
+            const bufferOffset = (playheadSec - clipStart) * combinedRate;
             src.start(ctx.currentTime, bufferOffset);
           }
 
@@ -1501,9 +1558,10 @@
           return;
         }
 
+        const combinedRate = tempoRate * getSemitoneRate();
         let maxEndSec = 0;
         audibleClips.forEach(t => {
-          const end = (t.clip.offsetSec || 0) + t.clip.buffer.duration;
+          const end = (t.clip.offsetSec || 0) + (t.clip.buffer.duration / combinedRate);
           if (end > maxEndSec) maxEndSec = end;
         });
 
@@ -1519,6 +1577,7 @@
         audibleClips.forEach(track => {
           const src = offlineCtx.createBufferSource();
           src.buffer = track.clip.buffer;
+          src.playbackRate.value = combinedRate;
 
           const trkGain = offlineCtx.createGain();
           trkGain.gain.value = track.volume;
@@ -2038,6 +2097,29 @@
           stopRecording();
         } else {
           startRecording();
+        }
+      });
+
+      tempoRange.addEventListener("input", () => {
+        const wasPlaying = isPlaying && !isRecording;
+        const curSec = getCurrentPlayhead();
+        tempoRate = Number(tempoRange.value);
+        tempoVal.textContent = `${Math.round(tempoRate * 100)}%`;
+        playheadSec = curSec;
+        if (wasPlaying) {
+          startPlayback(playheadSec);
+        } else {
+          drawAllWaveforms();
+        }
+      });
+
+      keySelect.addEventListener("change", () => {
+        const wasPlaying = isPlaying && !isRecording;
+        const curSec = getCurrentPlayhead();
+        keySemitones = Number(keySelect.value) || 0;
+        playheadSec = curSec;
+        if (wasPlaying) {
+          startPlayback(playheadSec);
         }
       });
 

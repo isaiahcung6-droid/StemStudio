@@ -117,6 +117,17 @@
       background: #166534;
     }
 
+    .btn-project {
+      border-color: #38bdf8;
+      color: #bae6fd;
+      background: #0c2638;
+      font-weight: 600;
+    }
+
+    .btn-project:hover:not(:disabled) {
+      background: #123954;
+    }
+
     .btn-rec {
       background: #7f1d1d;
       border-color: var(--danger);
@@ -624,6 +635,9 @@
       <button id="addTrackBtn" class="btn-primary">+ Add Track</button>
       <button id="loadAudioBtn" title="Load MP3 / WAV / Audio File">Load File</button>
       <input id="globalLoadInput" type="file" accept="audio/*,.mp3,.wav,.ogg,.m4a,.aac" style="display:none;" />
+      <button id="saveProjectBtn" class="btn-project" title="Save unexported project session to computer">Save Project</button>
+      <button id="openProjectBtn" class="btn-project" title="Open saved .stemstudio.json project file">Open Project</button>
+      <input id="projectFileInput" type="file" accept=".json,.stemstudio.json,application/json" style="display:none;" />
       <button id="exportMixBtn" class="btn-success">Export Mix</button>
     </div>
   </header>
@@ -855,6 +869,9 @@
       const addTrackBtn = document.getElementById("addTrackBtn");
       const loadAudioBtn = document.getElementById("loadAudioBtn");
       const globalLoadInput = document.getElementById("globalLoadInput");
+      const saveProjectBtn = document.getElementById("saveProjectBtn");
+      const openProjectBtn = document.getElementById("openProjectBtn");
+      const projectFileInput = document.getElementById("projectFileInput");
       const exportMixBtn = document.getElementById("exportMixBtn");
       const exportModalBackdrop = document.getElementById("exportModalBackdrop");
       const closeExportModalBtn = document.getElementById("closeExportModalBtn");
@@ -1612,7 +1629,7 @@
               suggestedName: filename,
               types: [
                 {
-                  description: `${ext.toUpperCase()} Audio File`,
+                  description: `${ext.toUpperCase()} File`,
                   accept: { [mimeType]: [`.${ext}`] }
                 }
               ]
@@ -1639,6 +1656,168 @@
         a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
         showToast(`Saved ${filename}`);
+      }
+
+      function float32ToBase64(float32Arr) {
+        const bytes = new Uint8Array(float32Arr.buffer, float32Arr.byteOffset, float32Arr.byteLength);
+        let bin = "";
+        const chunk = 0x8000;
+        for (let i = 0; i < bytes.length; i += chunk) {
+          bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+        }
+        return btoa(bin);
+      }
+
+      function base64ToFloat32(b64) {
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) {
+          bytes[i] = bin.charCodeAt(i);
+        }
+        return new Float32Array(bytes.buffer);
+      }
+
+      async function saveProjectToComputer() {
+        if (isRecording) stopRecording();
+        if (isPlaying) pausePlayback();
+
+        showToast("Saving project file...");
+        const serializedTracks = tracks.map(t => {
+          let clipData = null;
+          if (t.clip && t.clip.buffer) {
+            const buf = t.clip.buffer;
+            const chData = [];
+            for (let ch = 0; ch < buf.numberOfChannels; ch++) {
+              chData.push(float32ToBase64(buf.getChannelData(ch)));
+            }
+            clipData = {
+              offsetSec: t.clip.offsetSec || 0,
+              sampleRate: buf.sampleRate,
+              numberOfChannels: buf.numberOfChannels,
+              length: buf.length,
+              channelsB64: chData
+            };
+          }
+          return {
+            name: t.name,
+            armed: !!t.armed,
+            muted: !!t.muted,
+            solo: !!t.solo,
+            rawInput: !!t.rawInput,
+            volume: t.volume,
+            pan: t.pan,
+            fx: { ...t.fx },
+            clip: clipData
+          };
+        });
+
+        const projectPayload = {
+          app: "StemStudio",
+          version: 1,
+          savedAt: new Date().toISOString(),
+          settings: {
+            bpm: Number(bpmInput.value) || 120,
+            clickEnabled: !!metronomeToggle.checked,
+            tempoRate,
+            keySemitones,
+            masterVolume,
+            pixelsPerSec,
+            playheadSec
+          },
+          tracks: serializedTracks
+        };
+
+        const jsonBlob = new Blob([JSON.stringify(projectPayload)], { type: "application/json" });
+        await saveBlobToComputer(jsonBlob, "StemStudio-Project.stemstudio.json", "application/json", "json");
+      }
+
+      async function openProjectFromFile(file) {
+        if (!file) return;
+        try {
+          const text = await file.text();
+          const data = JSON.parse(text);
+          if (!data || !Array.isArray(data.tracks)) {
+            showToast("Invalid StemStudio project file.");
+            return;
+          }
+
+          if (isRecording) stopRecording();
+          if (isPlaying) pausePlayback();
+
+          const ctx = ensureAudioContext();
+          tracks = [];
+          trackCounter = 0;
+
+          if (data.settings) {
+            if (typeof data.settings.bpm === "number") bpmInput.value = data.settings.bpm;
+            if (typeof data.settings.clickEnabled === "boolean") metronomeToggle.checked = data.settings.clickEnabled;
+            if (typeof data.settings.tempoRate === "number") {
+              tempoRate = data.settings.tempoRate;
+              tempoRange.value = tempoRate;
+              tempoVal.textContent = `${Math.round(tempoRate * 100)}%`;
+            }
+            if (typeof data.settings.keySemitones === "number") {
+              keySemitones = data.settings.keySemitones;
+              keySelect.value = String(keySemitones);
+            }
+            if (typeof data.settings.masterVolume === "number") {
+              masterVolume = data.settings.masterVolume;
+              masterVolInput.value = masterVolume;
+              masterVolVal.textContent = `${Math.round(masterVolume * 100)}%`;
+              if (masterGain) masterGain.gain.value = masterVolume;
+            }
+            if (typeof data.settings.pixelsPerSec === "number") {
+              pixelsPerSec = data.settings.pixelsPerSec;
+              zoomRange.value = pixelsPerSec;
+              zoomVal.textContent = `${pixelsPerSec}px/s`;
+            }
+            if (typeof data.settings.playheadSec === "number") {
+              playheadSec = Math.max(0, data.settings.playheadSec);
+              anchorTimeSec = playheadSec;
+              updateTimecodeDisplay(playheadSec);
+            }
+          }
+
+          data.tracks.forEach(item => {
+            trackCounter += 1;
+            let clipObj = null;
+            if (item.clip && Array.isArray(item.clip.channelsB64) && item.clip.channelsB64.length > 0) {
+              const numCh = item.clip.numberOfChannels || item.clip.channelsB64.length;
+              const sr = item.clip.sampleRate || ctx.sampleRate;
+              const decodedArrays = item.clip.channelsB64.map(b64 => base64ToFloat32(b64));
+              const len = item.clip.length || decodedArrays[0].length;
+              const audioBuf = ctx.createBuffer(numCh, len, sr);
+              for (let ch = 0; ch < numCh; ch++) {
+                audioBuf.getChannelData(ch).set(decodedArrays[ch].subarray(0, len));
+              }
+              clipObj = {
+                buffer: audioBuf,
+                offsetSec: item.clip.offsetSec || 0,
+                peaks: computePeaks(audioBuf)
+              };
+            }
+
+            tracks.push({
+              id: `trk-${trackCounter}`,
+              name: item.name || `Track ${trackCounter}`,
+              armed: !!item.armed,
+              muted: !!item.muted,
+              solo: !!item.solo,
+              rawInput: item.rawInput !== undefined ? !!item.rawInput : true,
+              deviceId: "",
+              volume: typeof item.volume === "number" ? item.volume : 1.0,
+              pan: typeof item.pan === "number" ? item.pan : 0,
+              clip: clipObj,
+              undoStack: [],
+              fx: { ...defaultFx(), ...(item.fx || {}) }
+            });
+          });
+
+          renderTracks();
+          showToast(`Opened project "${file.name}".`);
+        } catch (err) {
+          showToast("Failed to load project file.");
+        }
       }
 
       async function saveTrackFile(track) {
@@ -1835,6 +2014,15 @@
           await saveBlobToComputer(encodeWav(rendered), "StemStudio-Mix.wav", "audio/wav", "wav");
           showToast("MP3 encoder unavailable; saved StemStudio-Mix.wav instead.");
         }
+      });
+
+      saveProjectBtn.addEventListener("click", saveProjectToComputer);
+      openProjectBtn.addEventListener("click", () => projectFileInput.click());
+      projectFileInput.addEventListener("change", async e => {
+        if (e.target.files && e.target.files[0]) {
+          await openProjectFromFile(e.target.files[0]);
+        }
+        e.target.value = "";
       });
 
       function openFxModal(track) {

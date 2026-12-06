@@ -161,6 +161,13 @@
       font-weight: 600;
     }
 
+    .btn-rec.counting {
+      background: #b45309;
+      border-color: var(--warn);
+      color: #fff;
+      animation: pulse 0.8s infinite;
+    }
+
     .btn-rec.recording {
       background: var(--danger);
       color: #fff;
@@ -201,6 +208,24 @@
       border-radius: 7px;
       min-width: 112px;
       text-align: center;
+    }
+
+    .count-in-badge {
+      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.92rem;
+      font-weight: 800;
+      color: #fef08a;
+      background: #78350f;
+      border: 1px solid var(--warn);
+      padding: 6px 12px;
+      border-radius: 7px;
+      display: none;
+    }
+
+    .count-in-badge.active {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
     }
 
     .control-pill {
@@ -255,12 +280,12 @@
 
     .track-row {
       display: grid;
-      grid-template-columns: 330px 1fr;
+      grid-template-columns: 340px 1fr;
       background: var(--panel);
       border: 1px solid var(--border);
       border-radius: 10px;
       overflow: hidden;
-      min-height: 138px;
+      min-height: 150px;
     }
 
     @media (max-width: 820px) {
@@ -369,13 +394,15 @@
     }
 
     .meter-wrap {
-      width: 68px;
-      height: 10px;
+      width: 76px;
+      height: 12px;
       background: #090d14;
       border: 1px solid var(--border);
       border-radius: 5px;
       overflow: hidden;
       position: relative;
+      display: flex;
+      align-items: center;
     }
 
     .meter-fill {
@@ -385,11 +412,16 @@
       transition: width 0.05s linear;
     }
 
+    .meter-wrap.clipping {
+      border-color: var(--danger);
+      box-shadow: 0 0 8px rgba(239, 68, 68, 0.75);
+    }
+
     .track-sliders {
       display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 8px;
-      font-size: 0.75rem;
+      grid-template-columns: 1fr 1fr 1fr;
+      gap: 6px;
+      font-size: 0.73rem;
       color: var(--muted);
     }
 
@@ -414,13 +446,13 @@
       position: relative;
       background: #0d131d;
       overflow-x: auto;
-      min-height: 138px;
+      min-height: 150px;
     }
 
     .timeline-canvas {
       display: block;
       height: 100%;
-      min-height: 138px;
+      min-height: 150px;
       cursor: ew-resize;
     }
 
@@ -452,7 +484,7 @@
       border: 1px solid var(--border);
       border-radius: 12px;
       width: 100%;
-      max-width: 520px;
+      max-width: 540px;
       padding: 18px;
       display: flex;
       flex-direction: column;
@@ -475,6 +507,15 @@
     .modal-header h2 {
       margin: 0;
       font-size: 1rem;
+    }
+
+    .preset-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.78rem;
+      color: var(--muted);
     }
 
     .export-format-grid {
@@ -601,11 +642,17 @@
     <div class="transport-group">
       <button id="playBtn" title="Play">▶ Play</button>
       <button id="stopBtn" title="Stop">⏹ Stop</button>
-      <button id="recordBtn" class="btn-rec" title="Record">● Record</button>
+      <button id="recordBtn" class="btn-rec" title="Record (1-2-3-4 Count-In)">● Record</button>
+      <div id="countInBadge" class="count-in-badge">COUNT-IN: 1</div>
       <div class="timecode" id="timecode">00:00.00</div>
     </div>
 
     <div class="transport-group">
+      <label class="control-pill">
+        <input type="checkbox" id="countInToggle" checked />
+        <span>1-2-3-4</span>
+      </label>
+
       <label class="control-pill">
         <input type="checkbox" id="metronomeToggle" />
         <span>Click</span>
@@ -686,6 +733,14 @@
       <div class="modal-header">
         <h2 id="fxModalTitle">FX(Mixing)</h2>
         <button id="closeFxModalBtn">✕</button>
+      </div>
+
+      <div class="preset-bar">
+        <span>Quick Preset:</span>
+        <button type="button" class="btn-icon" data-preset="bass">Bass</button>
+        <button type="button" class="btn-icon" data-preset="drums">Drums</button>
+        <button type="button" class="btn-icon" data-preset="guitar">Guitar</button>
+        <button type="button" class="btn-icon" data-preset="vocal">Vocal</button>
       </div>
 
       <div class="fx-grid">
@@ -775,6 +830,7 @@
       let keySemitones = 0;
 
       let isPlaying = false;
+      let isCountingIn = false;
       let isRecording = false;
       let playheadSec = 0;
       let anchorTimeSec = 0;
@@ -782,6 +838,8 @@
       let rafId = null;
       let metronomeTimerId = null;
       let nextClickTime = 0;
+      let countInTimers = [];
+      let countInOscNodes = [];
 
       let draggingPlayhead = false;
       let resumeAfterScrub = false;
@@ -804,7 +862,7 @@
 
       const DB_NAME = "StemStudioAutoSaveDB";
       const DB_STORE = "sessions";
-      const DB_KEY = "current_session";
+      const DB_KEY = "current_session_v2";
 
       const micCheckers = new Map();
 
@@ -823,7 +881,9 @@
       const playBtn = document.getElementById("playBtn");
       const stopBtn = document.getElementById("stopBtn");
       const recordBtn = document.getElementById("recordBtn");
+      const countInBadge = document.getElementById("countInBadge");
       const timecodeEl = document.getElementById("timecode");
+      const countInToggle = document.getElementById("countInToggle");
       const metronomeToggle = document.getElementById("metronomeToggle");
       const bpmInput = document.getElementById("bpmInput");
       const tempoRange = document.getElementById("tempoRange");
@@ -870,7 +930,7 @@
             reject(new Error("IndexedDB unavailable"));
             return;
           }
-          const req = window.indexedDB.open(DB_NAME, 1);
+          const req = window.indexedDB.open(DB_NAME, 2);
           req.onupgradeneeded = () => {
             const db = req.result;
             if (!db.objectStoreNames.contains(DB_STORE)) {
@@ -890,16 +950,16 @@
           let clipData = null;
           if (t.clip && t.clip.buffer) {
             const buf = t.clip.buffer;
-            const chData = [];
+            const chArrays = [];
             for (let ch = 0; ch < buf.numberOfChannels; ch++) {
-              chData.push(float32ToBase64(buf.getChannelData(ch)));
+              chArrays.push(new Float32Array(buf.getChannelData(ch)));
             }
             clipData = {
               offsetSec: t.clip.offsetSec || 0,
               sampleRate: buf.sampleRate,
               numberOfChannels: buf.numberOfChannels,
               length: buf.length,
-              channelsB64: chData
+              channelArrays: chArrays
             };
           }
           return {
@@ -908,6 +968,7 @@
             muted: !!t.muted,
             solo: !!t.solo,
             rawInput: !!t.rawInput,
+            inputGain: typeof t.inputGain === "number" ? t.inputGain : 1.0,
             volume: t.volume,
             pan: t.pan,
             fx: { ...t.fx },
@@ -917,11 +978,12 @@
 
         return {
           app: "StemStudio",
-          version: 1,
+          version: 2,
           savedAt: new Date().toISOString(),
           settings: {
             bpm: Number(bpmInput.value) || 120,
             clickEnabled: !!metronomeToggle.checked,
+            countInEnabled: !!countInToggle.checked,
             tempoRate,
             keySemitones,
             masterVolume,
@@ -933,7 +995,7 @@
       }
 
       async function writeAutoSaveNow(notify = false) {
-        if (isRecording) return;
+        if (isRecording || isCountingIn) return;
         if (isAutoSaving) {
           pendingAutoSave = true;
           return;
@@ -972,6 +1034,7 @@
       async function applyProjectData(data, labelMsg = null) {
         if (!data || !Array.isArray(data.tracks)) return false;
 
+        cancelCountIn();
         if (isRecording) stopRecording();
         if (isPlaying) pausePlayback();
 
@@ -983,6 +1046,7 @@
         if (data.settings) {
           if (typeof data.settings.bpm === "number") bpmInput.value = data.settings.bpm;
           if (typeof data.settings.clickEnabled === "boolean") metronomeToggle.checked = data.settings.clickEnabled;
+          if (typeof data.settings.countInEnabled === "boolean") countInToggle.checked = data.settings.countInEnabled;
           if (typeof data.settings.tempoRate === "number") {
             tempoRate = data.settings.tempoRate;
             tempoRange.value = tempoRate;
@@ -1008,20 +1072,27 @@
         data.tracks.forEach(item => {
           trackCounter += 1;
           let clipObj = null;
-          if (item.clip && Array.isArray(item.clip.channelsB64) && item.clip.channelsB64.length > 0) {
-            const numCh = item.clip.numberOfChannels || item.clip.channelsB64.length;
+          if (item.clip) {
             const sr = item.clip.sampleRate || ctx.sampleRate;
-            const decodedArrays = item.clip.channelsB64.map(b64 => base64ToFloat32(b64));
-            const len = item.clip.length || decodedArrays[0].length;
-            const audioBuf = ctx.createBuffer(numCh, len, sr);
-            for (let ch = 0; ch < numCh; ch++) {
-              audioBuf.getChannelData(ch).set(decodedArrays[ch].subarray(0, len));
+            let arrays = [];
+            if (Array.isArray(item.clip.channelArrays) && item.clip.channelArrays.length > 0) {
+              arrays = item.clip.channelArrays.map(arr => arr instanceof Float32Array ? arr : new Float32Array(arr));
+            } else if (Array.isArray(item.clip.channelsB64) && item.clip.channelsB64.length > 0) {
+              arrays = item.clip.channelsB64.map(b64 => base64ToFloat32(b64));
             }
-            clipObj = {
-              buffer: audioBuf,
-              offsetSec: item.clip.offsetSec || 0,
-              peaks: computePeaks(audioBuf)
-            };
+            if (arrays.length > 0) {
+              const numCh = item.clip.numberOfChannels || arrays.length;
+              const len = item.clip.length || arrays[0].length;
+              const audioBuf = ctx.createBuffer(numCh, len, sr);
+              for (let ch = 0; ch < numCh; ch++) {
+                audioBuf.getChannelData(ch).set(arrays[ch].subarray(0, len));
+              }
+              clipObj = {
+                buffer: audioBuf,
+                offsetSec: item.clip.offsetSec || 0,
+                peaks: computePeaks(audioBuf)
+              };
+            }
           }
 
           tracks.push({
@@ -1031,6 +1102,7 @@
             muted: !!item.muted,
             solo: !!item.solo,
             rawInput: item.rawInput !== undefined ? !!item.rawInput : true,
+            inputGain: typeof item.inputGain === "number" ? item.inputGain : 1.0,
             deviceId: "",
             volume: typeof item.volume === "number" ? item.volume : 1.0,
             pan: typeof item.pan === "number" ? item.pan : 0,
@@ -1083,6 +1155,70 @@
         };
       }
 
+      function applyInstrumentPreset(presetName) {
+        if (presetName === "bass") {
+          return {
+            lowGain: 3.0,
+            midGain: -2.0,
+            highGain: -2.5,
+            reverbMix: 0,
+            reverbDecay: 1.2,
+            delayTime: 0.25,
+            delayFeedback: 0.2,
+            delayMix: 0,
+            compThreshold: -16,
+            compRatio: 5,
+            compMakeupDb: 1.5
+          };
+        }
+        if (presetName === "drums") {
+          return {
+            lowGain: 2.5,
+            midGain: -1.5,
+            highGain: 2.5,
+            reverbMix: 0.08,
+            reverbDecay: 1.1,
+            delayTime: 0.2,
+            delayFeedback: 0.15,
+            delayMix: 0,
+            compThreshold: -14,
+            compRatio: 4.5,
+            compMakeupDb: 1.5
+          };
+        }
+        if (presetName === "guitar") {
+          return {
+            lowGain: -1.5,
+            midGain: 2.5,
+            highGain: 2.0,
+            reverbMix: 0.12,
+            reverbDecay: 1.6,
+            delayTime: 0.32,
+            delayFeedback: 0.25,
+            delayMix: 0.1,
+            compThreshold: -18,
+            compRatio: 3.5,
+            compMakeupDb: 1.0
+          };
+        }
+        if (presetName === "vocal") {
+          return {
+            lowGain: -3.0,
+            midGain: 2.0,
+            highGain: 3.0,
+            reverbMix: 0.18,
+            reverbDecay: 1.9,
+            delayTime: 0.28,
+            delayFeedback: 0.22,
+            delayMix: 0.12,
+            compThreshold: -18,
+            compRatio: 4,
+            compMakeupDb: 1.5
+          };
+        }
+        return defaultFx();
+      }
+
       function isFxActive(fx) {
         return (
           fx.lowGain !== 0 ||
@@ -1102,7 +1238,7 @@
 
       function ensureAudioContext() {
         if (!audioCtx) {
-          audioCtx = new AudioCtx();
+          audioCtx = new AudioCtx({ latencyHint: "interactive" });
           masterGain = audioCtx.createGain();
           masterGain.gain.value = masterVolume;
           masterGain.connect(audioCtx.destination);
@@ -1132,7 +1268,7 @@
           const sel = document.getElementById(`input-sel-${t.id}`);
           if (!sel) return;
           const prevVal = t.deviceId || "";
-          sel.innerHTML = `<option value="">Default Input</option>`;
+          sel.innerHTML = `<option value="">Default Input (Interface / Mic)</option>`;
           audioDevices.forEach((dev, idx) => {
             const opt = document.createElement("option");
             opt.value = dev.deviceId;
@@ -1152,6 +1288,7 @@
           muted: false,
           solo: false,
           rawInput: true,
+          inputGain: 1.0,
           deviceId: "",
           volume: 1.0,
           pan: 0,
@@ -1181,6 +1318,7 @@
       }
 
       function revertTrackTake(track) {
+        cancelCountIn();
         if (isRecording) {
           stopRecording();
         }
@@ -1235,7 +1373,7 @@
       }
 
       function getCurrentPlayhead() {
-        if (!isPlaying) return playheadSec;
+        if (!isPlaying || isCountingIn) return playheadSec;
         const ctx = ensureAudioContext();
         const rateFactor = isRecording ? 1 : tempoRate;
         return Math.max(0, anchorTimeSec + (ctx.currentTime - anchorCtxTime) * rateFactor);
@@ -1351,35 +1489,34 @@
         metronomeTimerId = null;
       }
 
-      function scheduleMetronome(ctx, fromPlayheadSec) {
-        if (!metronomeToggle.checked) return;
-        const baseBpm = Math.max(40, Math.min(240, Number(bpmInput.value) || 120));
-        const effectiveBpm = baseBpm * (isRecording ? 1 : tempoRate);
-        const beatSec = 60 / effectiveBpm;
-        const firstBeatIndex = Math.ceil(fromPlayheadSec / beatSec);
-        const firstBeatPlayheadSec = firstBeatIndex * beatSec;
-        nextClickTime = ctx.currentTime + Math.max(0, (firstBeatPlayheadSec - fromPlayheadSec) / (isRecording ? 1 : tempoRate));
+      function playCountInBeep(ctx, beatNumber) {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.value = beatNumber === 1 ? 1320 : 880;
+        const now = ctx.currentTime;
+        gain.gain.setValueAtTime(0.22, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+        osc.connect(gain);
+        gain.connect(masterGain);
+        osc.start(now);
+        osc.stop(now + 0.08);
+        countInOscNodes.push(osc);
+      }
 
-        const lookaheadSec = 0.12;
-        const scheduleAhead = () => {
-          if (!isPlaying || !metronomeToggle.checked || !audioCtx) return;
-          while (nextClickTime < audioCtx.currentTime + lookaheadSec) {
-            const osc = audioCtx.createOscillator();
-            const gain = audioCtx.createGain();
-            osc.type = "sine";
-            osc.frequency.value = 980;
-            gain.gain.setValueAtTime(0.18, nextClickTime);
-            gain.gain.exponentialRampToValueAtTime(0.001, nextClickTime + 0.045);
-            osc.connect(gain);
-            gain.connect(masterGain);
-            osc.start(nextClickTime);
-            osc.stop(nextClickTime + 0.05);
-            nextClickTime += beatSec;
-          }
-        };
-
-        scheduleAhead();
-        metronomeTimerId = setInterval(scheduleAhead, 35);
+      function cancelCountIn() {
+        if (!isCountingIn) return;
+        isCountingIn = false;
+        countInTimers.forEach(id => clearTimeout(id));
+        countInTimers = [];
+        countInOscNodes.forEach(osc => {
+          try { osc.stop(); } catch (_) {}
+          try { osc.disconnect(); } catch (_) {}
+        });
+        countInOscNodes = [];
+        countInBadge.classList.remove("active");
+        recordBtn.classList.remove("counting");
+        recordBtn.textContent = "● Record";
       }
 
       function startPlayback(startAtSec = playheadSec) {
@@ -1448,6 +1585,12 @@
       }
 
       function stopTransport() {
+        if (isCountingIn) {
+          cancelCountIn();
+          updateTimecodeDisplay(playheadSec);
+          showToast("Count-in cancelled.");
+          return;
+        }
         if (isRecording) {
           stopRecording();
           return;
@@ -1463,7 +1606,7 @@
       }
 
       function scrubToSec(targetSec) {
-        if (isRecording) return;
+        if (isRecording || isCountingIn) return;
         playheadSec = Math.max(0, targetSec);
         anchorTimeSec = playheadSec;
         if (audioCtx) anchorCtxTime = audioCtx.currentTime;
@@ -1490,8 +1633,33 @@
         }
       });
 
-      async function startRecording() {
-        if (isRecording) return;
+      function buildAudioConstraints(track) {
+        const useRaw = track.rawInput !== undefined ? !!track.rawInput : true;
+        const baseAudio = {
+          channelCount: { ideal: 2 },
+          sampleRate: { ideal: 48000 },
+          latency: { ideal: 0 },
+          echoCancellation: !useRaw,
+          noiseSuppression: !useRaw,
+          autoGainControl: !useRaw
+        };
+        if (track.deviceId) {
+          baseAudio.deviceId = { exact: track.deviceId };
+        }
+        return { audio: baseAudio };
+      }
+
+      async function triggerRecording() {
+        if (isCountingIn) {
+          cancelCountIn();
+          showToast("Count-in cancelled.");
+          return;
+        }
+        if (isRecording) {
+          stopRecording();
+          return;
+        }
+
         const armedTracks = tracks.filter(t => t.armed);
         if (armedTracks.length === 0) {
           showToast("Arm at least one track [R] before recording.");
@@ -1505,30 +1673,54 @@
 
         const primaryArmed = armedTracks[0];
         const ctx = ensureAudioContext();
-        const useRaw = !!primaryArmed.rawInput;
-        const audioConstraints = primaryArmed.deviceId
-          ? {
-              deviceId: { exact: primaryArmed.deviceId },
-              echoCancellation: !useRaw,
-              noiseSuppression: !useRaw,
-              autoGainControl: !useRaw
-            }
-          : {
-              echoCancellation: !useRaw,
-              noiseSuppression: !useRaw,
-              autoGainControl: !useRaw
-            };
 
         let stream;
         try {
-          stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
+          stream = await navigator.mediaDevices.getUserMedia(buildAudioConstraints(primaryArmed));
         } catch (err) {
-          showToast("Microphone / interface access denied or unavailable.");
-          return;
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          } catch (err2) {
+            showToast("Microphone / interface access denied or unavailable.");
+            return;
+          }
         }
 
         await refreshAudioInputs(false);
 
+        if (countInToggle && countInToggle.checked) {
+          isCountingIn = true;
+          recordBtn.classList.add("counting");
+          recordBtn.textContent = "⏳ Cancel (1-2-3-4)";
+          countInBadge.classList.add("active");
+
+          const bpm = Math.max(40, Math.min(240, Number(bpmInput.value) || 120));
+          const beatMs = (60 / bpm) * 1000;
+
+          const showBeat = beatNum => {
+            if (!isCountingIn) return;
+            countInBadge.textContent = `COUNT-IN: ${beatNum}`;
+            playCountInBeep(ctx, beatNum);
+          };
+
+          showBeat(1);
+          countInTimers.push(setTimeout(() => showBeat(2), beatMs));
+          countInTimers.push(setTimeout(() => showBeat(3), beatMs * 2));
+          countInTimers.push(setTimeout(() => showBeat(4), beatMs * 3));
+          countInTimers.push(
+            setTimeout(() => {
+              if (!isCountingIn) return;
+              cancelCountIn();
+              beginLiveCapture(ctx, stream, armedTracks);
+            }, beatMs * 4)
+          );
+          return;
+        }
+
+        beginLiveCapture(ctx, stream, armedTracks);
+      }
+
+      function beginLiveCapture(ctx, stream, armedTracks) {
         activeRecStream = stream;
         activeRecTrackIds = armedTracks.map(t => t.id);
         activeRecStartSec = getCurrentPlayhead();
@@ -1541,6 +1733,7 @@
         isPlaying = true;
         isRecording = true;
         playBtn.textContent = "⏸ Pause";
+        recordBtn.classList.remove("counting");
         recordBtn.classList.add("recording");
         recordBtn.textContent = "⏹ Stop Rec";
 
@@ -1576,25 +1769,41 @@
         scheduleMetronome(ctx, playheadSec);
 
         const micSource = ctx.createMediaStreamSource(stream);
-        const processor = ctx.createScriptProcessor(4096, 1, 1);
+        const inputGainNode = ctx.createGain();
+        const primaryTrack = armedTracks[0];
+        inputGainNode.gain.value = typeof primaryTrack.inputGain === "number" ? primaryTrack.inputGain : 1.0;
+
+        const numRecCh = Math.min(2, micSource.channelCount || 2);
+        const processor = ctx.createScriptProcessor(2048, numRecCh, numRecCh);
         const silentGain = ctx.createGain();
         silentGain.gain.value = 0;
 
         processor.onaudioprocess = evt => {
           if (!isRecording) return;
-          const inputData = evt.inputBuffer.getChannelData(0);
-          activeRecChunks.push(new Float32Array(inputData));
+          const channels = [];
+          let maxAbs = 0;
+          let clipped = false;
 
-          let peak = 0;
-          for (let i = 0; i < inputData.length; i++) {
-            const abs = Math.abs(inputData[i]);
-            if (abs > peak) peak = abs;
+          for (let ch = 0; ch < numRecCh; ch++) {
+            const rawCh = evt.inputBuffer.getChannelData(ch);
+            const copy = new Float32Array(rawCh.length);
+            for (let i = 0; i < rawCh.length; i++) {
+              const v = rawCh[i] * inputGainNode.gain.value;
+              copy[i] = v;
+              const abs = Math.abs(v);
+              if (abs > maxAbs) maxAbs = abs;
+              if (abs >= 0.99) clipped = true;
+            }
+            channels.push(copy);
           }
-          const pct = Math.min(100, peak * 140);
-          activeRecTrackIds.forEach(id => setTrackMeter(id, pct));
+
+          activeRecChunks.push(channels);
+          const pct = Math.min(100, maxAbs * 115);
+          activeRecTrackIds.forEach(id => setTrackMeter(id, pct, clipped));
         };
 
-        micSource.connect(processor);
+        micSource.connect(inputGainNode);
+        inputGainNode.connect(processor);
         processor.connect(silentGain);
         silentGain.connect(ctx.destination);
 
@@ -1604,10 +1813,11 @@
 
         startAnimationLoop();
         const namesLabel = armedTracks.map(t => t.name).join(", ");
-        showToast(`Recording on ${namesLabel}...`);
+        showToast(`Recording (${numRecCh}ch) on ${namesLabel}...`);
       }
 
       function stopRecording() {
+        cancelCountIn();
         if (!isRecording) return;
         const endSec = getCurrentPlayhead();
         isRecording = false;
@@ -1631,21 +1841,27 @@
         }
 
         const targetTracks = tracks.filter(t => activeRecTrackIds.includes(t.id));
-        const totalSamples = activeRecChunks.reduce((acc, arr) => acc + arr.length, 0);
+        const numChunks = activeRecChunks.length;
+        const numCh = numChunks > 0 ? activeRecChunks[0].length : 1;
+        const totalSamples = numChunks > 0
+          ? activeRecChunks.reduce((acc, chArr) => acc + chArr[0].length, 0)
+          : 0;
 
         playheadSec = endSec;
         anchorTimeSec = playheadSec;
 
         if (targetTracks.length > 0 && totalSamples > 0 && audioCtx) {
-          const merged = new Float32Array(totalSamples);
-          let offset = 0;
-          activeRecChunks.forEach(arr => {
-            merged.set(arr, offset);
-            offset += arr.length;
-          });
+          const buffer = audioCtx.createBuffer(numCh, totalSamples, audioCtx.sampleRate);
+          for (let ch = 0; ch < numCh; ch++) {
+            const chOut = buffer.getChannelData(ch);
+            let offset = 0;
+            for (let b = 0; b < numChunks; b++) {
+              const block = activeRecChunks[b][ch] || activeRecChunks[b][0];
+              chOut.set(block, offset);
+              offset += block.length;
+            }
+          }
 
-          const buffer = audioCtx.createBuffer(1, merged.length, audioCtx.sampleRate);
-          buffer.getChannelData(0).set(merged);
           const peaks = computePeaks(buffer);
 
           targetTracks.forEach(trk => {
@@ -1655,15 +1871,15 @@
               offsetSec: activeRecStartSec,
               peaks
             };
-            setTrackMeter(trk.id, 0);
+            setTrackMeter(trk.id, 0, false);
           });
 
           renderTracks();
           scheduleAutoSave(150, true);
           const namesLabel = targetTracks.map(t => t.name).join(", ");
-          showToast(`Recorded ${buffer.duration.toFixed(1)}s on ${namesLabel} (Auto-saved).`);
+          showToast(`Recorded ${buffer.duration.toFixed(1)}s (${numCh === 2 ? "Stereo" : "Mono"}) on ${namesLabel} (Auto-saved).`);
         } else {
-          targetTracks.forEach(trk => setTrackMeter(trk.id, 0));
+          targetTracks.forEach(trk => setTrackMeter(trk.id, 0, false));
         }
 
         activeRecStream = null;
@@ -1689,27 +1905,17 @@
           return;
         }
 
-        const useRaw = !!track.rawInput;
-        const constraints = track.deviceId
-          ? {
-              deviceId: { exact: track.deviceId },
-              echoCancellation: !useRaw,
-              noiseSuppression: !useRaw,
-              autoGainControl: !useRaw
-            }
-          : {
-              echoCancellation: !useRaw,
-              noiseSuppression: !useRaw,
-              autoGainControl: !useRaw
-            };
-
-        navigator.mediaDevices.getUserMedia({ audio: constraints }).then(async stream => {
+        navigator.mediaDevices.getUserMedia(buildAudioConstraints(track)).then(async stream => {
           await refreshAudioInputs(false);
           const ctx = new AudioCtx();
           const src = ctx.createMediaStreamSource(stream);
+          const gainNode = ctx.createGain();
+          gainNode.gain.value = typeof track.inputGain === "number" ? track.inputGain : 1.0;
+
           const analyser = ctx.createAnalyser();
           analyser.fftSize = 256;
-          src.connect(analyser);
+          src.connect(gainNode);
+          gainNode.connect(analyser);
 
           const dataArr = new Uint8Array(analyser.frequencyBinCount);
           const btn = document.getElementById(`mic-chk-${track.id}`);
@@ -1718,11 +1924,13 @@
           const tick = () => {
             analyser.getByteTimeDomainData(dataArr);
             let maxPeak = 0;
+            let clipped = false;
             for (let i = 0; i < dataArr.length; i++) {
               const v = Math.abs((dataArr[i] - 128) / 128);
               if (v > maxPeak) maxPeak = v;
+              if (v >= 0.98) clipped = true;
             }
-            setTrackMeter(track.id, Math.min(100, maxPeak * 220));
+            setTrackMeter(track.id, Math.min(100, maxPeak * 150), clipped);
             const entry = micCheckers.get(track.id);
             if (entry) {
               entry.raf = requestAnimationFrame(tick);
@@ -1742,14 +1950,22 @@
         if (entry.stream) entry.stream.getTracks().forEach(t => t.stop());
         if (entry.ctx) entry.ctx.close().catch(() => {});
         micCheckers.delete(trackId);
-        setTrackMeter(trackId, 0);
+        setTrackMeter(trackId, 0, false);
         const btn = document.getElementById(`mic-chk-${trackId}`);
         if (btn) btn.textContent = "Mic Check";
       }
 
-      function setTrackMeter(trackId, pct) {
+      function setTrackMeter(trackId, pct, clipped = false) {
         const el = document.getElementById(`meter-${trackId}`);
+        const wrap = document.getElementById(`meter-wrap-${trackId}`);
         if (el) el.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+        if (wrap) {
+          if (clipped) {
+            wrap.classList.add("clipping");
+            clearTimeout(wrap._clipTimer);
+            wrap._clipTimer = setTimeout(() => wrap.classList.remove("clipping"), 500);
+          }
+        }
       }
 
       async function importAudioFile(track, file) {
@@ -1812,16 +2028,6 @@
         showToast(`Saved ${filename}`);
       }
 
-      function float32ToBase64(float32Arr) {
-        const bytes = new Uint8Array(float32Arr.buffer, float32Arr.byteOffset, float32Arr.byteLength);
-        let bin = "";
-        const chunk = 0x8000;
-        for (let i = 0; i < bytes.length; i += chunk) {
-          bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
-        }
-        return btoa(bin);
-      }
-
       function base64ToFloat32(b64) {
         const bin = atob(b64);
         const bytes = new Uint8Array(bin.length);
@@ -1832,12 +2038,36 @@
       }
 
       async function saveProjectToComputer() {
+        cancelCountIn();
         if (isRecording) stopRecording();
         if (isPlaying) pausePlayback();
 
         showToast("Saving project file...");
-        const projectPayload = buildProjectPayload();
-        const jsonBlob = new Blob([JSON.stringify(projectPayload)], { type: "application/json" });
+        const rawPayload = buildProjectPayload();
+        const exportablePayload = {
+          ...rawPayload,
+          tracks: rawPayload.tracks.map(t => ({
+            ...t,
+            clip: t.clip
+              ? {
+                  offsetSec: t.clip.offsetSec,
+                  sampleRate: t.clip.sampleRate,
+                  numberOfChannels: t.clip.numberOfChannels,
+                  length: t.clip.length,
+                  channelsB64: t.clip.channelArrays.map(arr => {
+                    const bytes = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
+                    let bin = "";
+                    const chunk = 0x8000;
+                    for (let i = 0; i < bytes.length; i += chunk) {
+                      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+                    }
+                    return btoa(bin);
+                  })
+                }
+              : null
+          }))
+        };
+        const jsonBlob = new Blob([JSON.stringify(exportablePayload)], { type: "application/json" });
         await saveBlobToComputer(jsonBlob, "StemStudio-Project.stemstudio.json", "application/json", "json");
       }
 
@@ -1964,7 +2194,7 @@
           if (end > maxEndSec) maxEndSec = end;
         });
 
-        const sampleRate = 44100;
+        const sampleRate = 48000;
         const length = Math.max(1, Math.ceil(maxEndSec * sampleRate));
         const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
         const offlineCtx = new OfflineCtx(2, length, sampleRate);
@@ -2053,14 +2283,18 @@
         e.target.value = "";
       });
 
-      function openFxModal(track) {
-        activeFxModalTrackId = track.id;
-        fxModalTitle.textContent = `FX(Mixing) — ${track.name}`;
+      function syncFxModalSliders(fx) {
         Object.entries(fxControls).forEach(([key, cfg]) => {
-          const v = track.fx[key];
+          const v = fx[key];
           cfg.el.value = v;
           cfg.valEl.textContent = cfg.fmt(v);
         });
+      }
+
+      function openFxModal(track) {
+        activeFxModalTrackId = track.id;
+        fxModalTitle.textContent = `FX(Mixing) — ${track.name}`;
+        syncFxModalSliders(track.fx);
         fxModalBackdrop.classList.add("open");
         fxModalBackdrop.setAttribute("aria-hidden", "false");
       }
@@ -2072,6 +2306,18 @@
         renderTracks();
         scheduleAutoSave(300, true);
       }
+
+      document.querySelectorAll("[data-preset]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const trk = tracks.find(t => t.id === activeFxModalTrackId);
+          if (!trk) return;
+          const presetName = btn.dataset.preset;
+          trk.fx = applyInstrumentPreset(presetName);
+          syncFxModalSliders(trk.fx);
+          scheduleAutoSave(300, true);
+          showToast(`Applied ${presetName.toUpperCase()} preset to ${trk.name}.`);
+        });
+      });
 
       Object.entries(fxControls).forEach(([key, cfg]) => {
         cfg.el.addEventListener("input", () => {
@@ -2094,11 +2340,7 @@
         const trk = tracks.find(t => t.id === activeFxModalTrackId);
         if (!trk) return;
         trk.fx = defaultFx();
-        Object.entries(fxControls).forEach(([key, cfg]) => {
-          const v = trk.fx[key];
-          cfg.el.value = v;
-          cfg.valEl.textContent = cfg.fmt(v);
-        });
+        syncFxModalSliders(trk.fx);
         scheduleAutoSave(300, true);
         showToast(`Reset FX(Mixing) on ${trk.name}.`);
       });
@@ -2230,7 +2472,7 @@
 
           const inputSel = document.createElement("select");
           inputSel.id = `input-sel-${track.id}`;
-          inputSel.innerHTML = `<option value="">Default Input</option>`;
+          inputSel.innerHTML = `<option value="">Default Input (Interface / Mic)</option>`;
           audioDevices.forEach((dev, idx) => {
             const opt = document.createElement("option");
             opt.value = dev.deviceId;
@@ -2249,7 +2491,9 @@
           micCheckBtn.addEventListener("click", () => toggleMicCheck(track));
 
           const meterWrap = document.createElement("div");
+          meterWrap.id = `meter-wrap-${track.id}`;
           meterWrap.className = "meter-wrap";
+          meterWrap.title = "Input Level (Red border = Clipping)";
           const meterFill = document.createElement("div");
           meterFill.id = `meter-${track.id}`;
           meterFill.className = "meter-fill";
@@ -2261,6 +2505,26 @@
 
           const sliders = document.createElement("div");
           sliders.className = "track-sliders";
+
+          const trimBox = document.createElement("div");
+          trimBox.className = "slider-box";
+          const trimLabel = document.createElement("label");
+          const trimVal = typeof track.inputGain === "number" ? track.inputGain : 1.0;
+          trimLabel.innerHTML = `<span>Trim</span><span>${Math.round(trimVal * 100)}%</span>`;
+          const trimSlider = document.createElement("input");
+          trimSlider.type = "range";
+          trimSlider.min = "0";
+          trimSlider.max = "1.5";
+          trimSlider.step = "0.02";
+          trimSlider.value = trimVal;
+          trimSlider.title = "Input Trim / Gain (lower if Mixer/Interface clips)";
+          trimSlider.addEventListener("input", () => {
+            track.inputGain = Number(trimSlider.value);
+            trimLabel.lastChild.textContent = `${Math.round(track.inputGain * 100)}%`;
+            scheduleAutoSave(450);
+          });
+          trimBox.appendChild(trimLabel);
+          trimBox.appendChild(trimSlider);
 
           const volBox = document.createElement("div");
           volBox.className = "slider-box";
@@ -2300,6 +2564,7 @@
           panBox.appendChild(panLabel);
           panBox.appendChild(panSlider);
 
+          sliders.appendChild(trimBox);
           sliders.appendChild(volBox);
           sliders.appendChild(panBox);
 
@@ -2320,7 +2585,7 @@
           let origOffsetSec = 0;
 
           canvas.addEventListener("mousedown", e => {
-            if (isRecording) return;
+            if (isRecording || isCountingIn) return;
             const rect = canvas.getBoundingClientRect();
             const clickX = Math.max(0, e.clientX - rect.left);
             const headX = getCurrentPlayhead() * pixelsPerSec;
@@ -2383,7 +2648,7 @@
         tracks.forEach(track => {
           const canvas = tracksContainer.querySelector(`canvas[data-track-id="${track.id}"]`);
           if (!canvas) return;
-          const heightPx = canvas.parentElement ? Math.max(138, canvas.parentElement.clientHeight) : 138;
+          const heightPx = canvas.parentElement ? Math.max(150, canvas.parentElement.clientHeight) : 150;
           const dpr = window.devicePixelRatio || 1;
           canvas.width = widthPx * dpr;
           canvas.height = heightPx * dpr;
@@ -2493,6 +2758,7 @@
       });
 
       playBtn.addEventListener("click", () => {
+        if (isCountingIn) return;
         if (isPlaying) {
           pausePlayback();
         } else {
@@ -2502,14 +2768,9 @@
 
       stopBtn.addEventListener("click", stopTransport);
 
-      recordBtn.addEventListener("click", () => {
-        if (isRecording) {
-          stopRecording();
-        } else {
-          startRecording();
-        }
-      });
+      recordBtn.addEventListener("click", triggerRecording);
 
+      countInToggle.addEventListener("change", () => scheduleAutoSave(300));
       metronomeToggle.addEventListener("change", () => scheduleAutoSave(300));
       bpmInput.addEventListener("change", () => scheduleAutoSave(300));
 
@@ -2549,7 +2810,7 @@
 
       window.addEventListener("resize", drawAllWaveforms);
       window.addEventListener("beforeunload", () => {
-        if (!isRecording) {
+        if (!isRecording && !isCountingIn) {
           writeAutoSaveNow(false);
         }
       });

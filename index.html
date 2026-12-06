@@ -849,6 +849,7 @@
       let activeRecMeterNode = null;
       let activeRecProcessor = null;
       let activeRecChunks = [];
+      let activeRecEnvelope = [];
       let activeRecTrackIds = [];
       let activeRecStartSec = 0;
 
@@ -1725,6 +1726,7 @@
         activeRecTrackIds = armedTracks.map(t => t.id);
         activeRecStartSec = getCurrentPlayhead();
         activeRecChunks = [];
+        activeRecEnvelope = [];
 
         stopAllPlaybackNodes();
         playheadSec = activeRecStartSec;
@@ -1798,6 +1800,12 @@
           }
 
           activeRecChunks.push(channels);
+          activeRecEnvelope.push({
+            sec: getCurrentPlayhead(),
+            level: Math.min(1, maxAbs),
+            clipped
+          });
+
           const pct = Math.min(100, maxAbs * 115);
           activeRecTrackIds.forEach(id => setTrackMeter(id, pct, clipped));
         };
@@ -1887,6 +1895,7 @@
         activeRecProcessor = null;
         activeRecMeterNode = null;
         activeRecChunks = [];
+        activeRecEnvelope = [];
         activeRecTrackIds = [];
 
         updateTimecodeDisplay(playheadSec);
@@ -2708,11 +2717,37 @@
             }
           }
 
-          if (isRecording && activeRecTrackIds.includes(track.id)) {
-            const recStartX = activeRecStartSec * pixelsPerSec;
-            const recCurX = currentSec * pixelsPerSec;
-            ctx.fillStyle = "rgba(239, 68, 68, 0.22)";
-            ctx.fillRect(recStartX, 18, Math.max(4, recCurX - recStartX), heightPx - 26);
+          if (isRecording && activeRecTrackIds.includes(track.id) && activeRecEnvelope.length > 0) {
+            const maxAmpPx = heightPx * 0.38;
+            ctx.save();
+            ctx.lineWidth = 2;
+
+            for (let i = 0; i < activeRecEnvelope.length; i++) {
+              const pt = activeRecEnvelope[i];
+              const x = pt.sec * pixelsPerSec;
+              const amp = Math.max(1.5, pt.level * maxAmpPx);
+              const topY = midY - amp;
+              const botY = midY + amp;
+
+              ctx.strokeStyle = pt.clipped ? "#ef4444" : "#f87171";
+              ctx.beginPath();
+              ctx.moveTo(x, topY);
+              ctx.lineTo(x, botY);
+              ctx.stroke();
+            }
+
+            ctx.strokeStyle = "#fca5a5";
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            for (let i = 0; i < activeRecEnvelope.length; i++) {
+              const pt = activeRecEnvelope[i];
+              const x = pt.sec * pixelsPerSec;
+              const y = midY - Math.min(maxAmpPx, pt.level * maxAmpPx);
+              if (i === 0) ctx.moveTo(x, y);
+              else ctx.lineTo(x, y);
+            }
+            ctx.stroke();
+            ctx.restore();
           }
 
           const headX = currentSec * pixelsPerSec;

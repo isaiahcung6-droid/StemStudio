@@ -276,7 +276,7 @@
     }
 
     .control-pill input[type="range"] {
-      width: 72px;
+      width: 68px;
       accent-color: var(--accent);
       cursor: pointer;
     }
@@ -441,7 +441,6 @@
       background: #0c2638;
     }
 
-    /* Inline Per-Track Mixing Controls (Low, Mid, High, Delay, Reverb, Ratio) */
     .inline-mix-box {
       background: #0d131d;
       border: 1px solid var(--border);
@@ -575,7 +574,6 @@
       border-radius: 10px;
     }
 
-    /* 5-Star Rating Footer */
     .rating-footer {
       background: var(--panel);
       border-top: 1px solid var(--border);
@@ -775,11 +773,19 @@
       </label>
 
       <label class="control-pill">
-        <input type="checkbox" id="metronomeToggle" />
+        <input type="checkbox" id="metronomeToggle" checked />
         <span>Click</span>
         <input type="number" id="bpmInput" min="40" max="240" value="120" />
         <span>BPM</span>
       </label>
+
+      <div class="control-pill">
+        <span>Click Vol</span>
+        <button type="button" id="clickVolMinus" class="vol-step-btn" title="Decrease Click Volume (-5%)">-</button>
+        <input type="range" id="clickVolRange" min="0" max="1.5" step="0.05" value="0.85" />
+        <button type="button" id="clickVolPlus" class="vol-step-btn" title="Increase Click Volume (+5%)">+</button>
+        <span id="clickVolVal">85%</span>
+      </div>
 
       <div class="control-pill">
         <span>Tempo</span>
@@ -876,6 +882,7 @@
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       let audioCtx = null;
       let masterGain = null;
+      let clickGain = null;
       let audioDevices = [];
 
       let tracks = [];
@@ -883,6 +890,7 @@
       const DEFAULT_PIXELS_PER_SEC = 60;
       let pixelsPerSec = DEFAULT_PIXELS_PER_SEC;
       let masterVolume = 1.0;
+      let clickVolume = 0.85;
       let tempoRate = 1.0;
       let keySemitones = 0;
 
@@ -893,8 +901,12 @@
       let anchorTimeSec = 0;
       let anchorCtxTime = 0;
       let rafId = null;
-      let metronomeTimerId = null;
+
+      let metroLookaheadTimerId = null;
+      let nextBeatAudioTime = 0;
+      let nextBeatIndex = 0;
       let metronomeOscNodes = [];
+
       let countInTimers = [];
       let countInOscNodes = [];
 
@@ -951,6 +963,10 @@
       const countInToggle = document.getElementById("countInToggle");
       const metronomeToggle = document.getElementById("metronomeToggle");
       const bpmInput = document.getElementById("bpmInput");
+      const clickVolRange = document.getElementById("clickVolRange");
+      const clickVolMinus = document.getElementById("clickVolMinus");
+      const clickVolPlus = document.getElementById("clickVolPlus");
+      const clickVolVal = document.getElementById("clickVolVal");
       const tempoRange = document.getElementById("tempoRange");
       const tempoMinus = document.getElementById("tempoMinus");
       const tempoPlus = document.getElementById("tempoPlus");
@@ -976,6 +992,17 @@
         masterVolVal.textContent = `${Math.round(clamped * 100)}%`;
         if (masterGain) {
           masterGain.gain.value = clamped;
+        }
+        scheduleAutoSave(450);
+      }
+
+      function setClickVolumeValue(newVal) {
+        const clamped = Math.max(0, Math.min(1.5, Number(newVal.toFixed(2))));
+        clickVolume = clamped;
+        clickVolRange.value = String(clamped);
+        clickVolVal.textContent = `${Math.round(clamped * 100)}%`;
+        if (clickGain) {
+          clickGain.gain.value = clamped;
         }
         scheduleAutoSave(450);
       }
@@ -1150,7 +1177,6 @@
         });
       }
 
-      /* 5-Star Rating Logic */
       const RATING_STORAGE_KEY = "stemstudio_user_rating_v1";
       const starButtons = Array.from(document.querySelectorAll(".star-btn"));
       const ratingStatsEl = document.getElementById("ratingStats");
@@ -1267,6 +1293,7 @@
           settings: {
             bpm: Number(bpmInput.value) || 120,
             clickEnabled: !!metronomeToggle.checked,
+            clickVolume,
             countInEnabled: !!countInToggle.checked,
             tempoRate,
             keySemitones,
@@ -1331,6 +1358,7 @@
         if (data.settings) {
           if (typeof data.settings.bpm === "number") bpmInput.value = data.settings.bpm;
           if (typeof data.settings.clickEnabled === "boolean") metronomeToggle.checked = data.settings.clickEnabled;
+          if (typeof data.settings.clickVolume === "number") setClickVolumeValue(data.settings.clickVolume);
           if (typeof data.settings.countInEnabled === "boolean") countInToggle.checked = data.settings.countInEnabled;
           if (typeof data.settings.tempoRate === "number") {
             tempoRate = data.settings.tempoRate;
@@ -1459,6 +1487,10 @@
           masterGain = audioCtx.createGain();
           masterGain.gain.value = masterVolume;
           masterGain.connect(audioCtx.destination);
+
+          clickGain = audioCtx.createGain();
+          clickGain.gain.value = clickVolume;
+          clickGain.connect(masterGain);
         }
         if (audioCtx.state === "suspended") {
           audioCtx.resume();
@@ -1690,46 +1722,78 @@
         return inputNode;
       }
 
-      /* Continuous Click (Metronome) routed ONLY to masterGain (never into mic recording buffer) */
-      function playClickPulse(ctx, beatIndexInBar) {
+      function triggerClickAtAudioTime(ctx, beatIndexInBar, whenAudioTime) {
         if (!ctx || !masterGain) return;
+        if (!clickGain) {
+          clickGain = ctx.createGain();
+          clickGain.gain.value = clickVolume;
+          clickGain.connect(masterGain);
+        }
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
         const isDownbeat = beatIndexInBar % 4 === 0;
-        osc.type = "triangle";
-        osc.frequency.value = isDownbeat ? 1200 : 840;
-        const now = ctx.currentTime;
-        gain.gain.setValueAtTime(isDownbeat ? 0.24 : 0.16, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
+        osc.type = isDownbeat ? "sine" : "triangle";
+        osc.frequency.value = isDownbeat ? 1320 : 880;
+        const startAt = Math.max(ctx.currentTime, whenAudioTime);
+        gain.gain.setValueAtTime(isDownbeat ? 0.34 : 0.22, startAt);
+        gain.gain.exponentialRampToValueAtTime(0.0008, startAt + 0.065);
         osc.connect(gain);
-        gain.connect(masterGain);
-        osc.start(now);
-        osc.stop(now + 0.06);
+        gain.connect(clickGain);
+        osc.start(startAt);
+        osc.stop(startAt + 0.07);
         metronomeOscNodes.push(osc);
         osc.onended = () => {
           metronomeOscNodes = metronomeOscNodes.filter(n => n !== osc);
+          try { gain.disconnect(); } catch (_) {}
+          try { osc.disconnect(); } catch (_) {}
         };
       }
 
-      function scheduleMetronome(ctx, startSec = 0) {
-        clearInterval(metronomeTimerId);
-        metronomeTimerId = null;
+      function stopMetronomeScheduler() {
+        if (metroLookaheadTimerId) {
+          clearInterval(metroLookaheadTimerId);
+          metroLookaheadTimerId = null;
+        }
+        metronomeOscNodes.forEach(osc => {
+          try { osc.stop(); } catch (_) {}
+          try { osc.disconnect(); } catch (_) {}
+        });
+        metronomeOscNodes = [];
+      }
+
+      function scheduleMetronome(ctx, startSec = 0, exactStartAudioTime = null) {
+        stopMetronomeScheduler();
         if (!metronomeToggle || !metronomeToggle.checked) return;
 
         const bpm = Math.max(40, Math.min(240, Number(bpmInput.value) || 120));
         const effectiveBpm = bpm * (isRecording ? 1 : tempoRate);
-        const beatIntervalMs = (60 / effectiveBpm) * 1000;
-        const beatDurSec = 60 / bpm;
+        const secondsPerBeat = 60 / effectiveBpm;
+        const baseAudioTime = exactStartAudioTime !== null ? exactStartAudioTime : ctx.currentTime;
 
-        let beatCounter = Math.floor(Math.max(0, startSec) / beatDurSec);
-        playClickPulse(ctx, beatCounter);
-        beatCounter += 1;
+        const rawBeatPos = Math.max(0, startSec) / (60 / bpm);
+        nextBeatIndex = Math.floor(rawBeatPos);
+        const fracBeat = rawBeatPos - nextBeatIndex;
+        const firstBeatOffsetSec = fracBeat > 0.0001 ? (1 - fracBeat) * secondsPerBeat : 0;
+        if (fracBeat > 0.0001) {
+          nextBeatIndex += 1;
+        }
+        nextBeatAudioTime = baseAudioTime + firstBeatOffsetSec;
 
-        metronomeTimerId = setInterval(() => {
+        const lookaheadSec = 0.14;
+        const pumpScheduler = () => {
           if (!isPlaying || !metronomeToggle.checked) return;
-          playClickPulse(ctx, beatCounter);
-          beatCounter += 1;
-        }, beatIntervalMs);
+          if (ctx.state === "suspended") {
+            ctx.resume().catch(() => {});
+          }
+          while (nextBeatAudioTime < ctx.currentTime + lookaheadSec) {
+            triggerClickAtAudioTime(ctx, nextBeatIndex, nextBeatAudioTime);
+            nextBeatAudioTime += secondsPerBeat;
+            nextBeatIndex += 1;
+          }
+        };
+
+        pumpScheduler();
+        metroLookaheadTimerId = setInterval(pumpScheduler, 25);
       }
 
       function stopAllPlaybackNodes() {
@@ -1740,25 +1804,20 @@
           try { src.disconnect(); } catch (_) {}
         });
         activeSources = [];
-        clearInterval(metronomeTimerId);
-        metronomeTimerId = null;
-        metronomeOscNodes.forEach(osc => {
-          try { osc.stop(); } catch (_) {}
-          try { osc.disconnect(); } catch (_) {}
-        });
-        metronomeOscNodes = [];
+        stopMetronomeScheduler();
       }
 
       function playCountInBeep(ctx, beatNumber) {
+        if (!ctx || !masterGain) return;
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
         osc.type = "sine";
         osc.frequency.value = beatNumber === 1 ? 1320 : 880;
         const now = ctx.currentTime;
-        gain.gain.setValueAtTime(0.22, now);
+        gain.gain.setValueAtTime(0.26, now);
         gain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
         osc.connect(gain);
-        gain.connect(masterGain);
+        osc.connect(masterGain);
         osc.start(now);
         osc.stop(now + 0.08);
         countInOscNodes.push(osc);
@@ -1801,9 +1860,10 @@
           startSec = 0;
         }
 
+        const startAudioTime = ctx.currentTime;
         playheadSec = startSec;
         anchorTimeSec = playheadSec;
-        anchorCtxTime = ctx.currentTime;
+        anchorCtxTime = startAudioTime;
         isPlaying = true;
         playBtn.textContent = "⏸ Pause";
         updateTimecodeDisplay(playheadSec);
@@ -1840,16 +1900,16 @@
 
           if (playheadSec < clipStart) {
             const delaySec = (clipStart - playheadSec) / tempoRate;
-            src.start(ctx.currentTime + delaySec, 0);
+            src.start(startAudioTime + delaySec, 0);
           } else {
             const bufferOffset = (playheadSec - clipStart) * combinedRate;
-            src.start(ctx.currentTime, bufferOffset);
+            src.start(startAudioTime, bufferOffset);
           }
 
           activeSources.push(src);
         });
 
-        scheduleMetronome(ctx, playheadSec);
+        scheduleMetronome(ctx, playheadSec, startAudioTime);
         startAnimationLoop();
       }
 
@@ -2046,9 +2106,11 @@
         clearSelection();
 
         stopAllPlaybackNodes();
+
+        const captureStartAudioTime = ctx.currentTime;
         playheadSec = activeRecStartSec;
         anchorTimeSec = activeRecStartSec;
-        anchorCtxTime = ctx.currentTime;
+        anchorCtxTime = captureStartAudioTime;
         isPlaying = true;
         isRecording = true;
         playBtn.textContent = "⏸ Pause";
@@ -2078,14 +2140,14 @@
           trackGain.connect(masterGain);
 
           if (playheadSec < clipStart) {
-            src.start(ctx.currentTime + (clipStart - playheadSec), 0);
+            src.start(captureStartAudioTime + (clipStart - playheadSec), 0);
           } else {
-            src.start(ctx.currentTime, playheadSec - clipStart);
+            src.start(captureStartAudioTime, playheadSec - clipStart);
           }
           activeSources.push(src);
         });
 
-        scheduleMetronome(ctx, playheadSec);
+        scheduleMetronome(ctx, playheadSec, captureStartAudioTime);
 
         const micSource = ctx.createMediaStreamSource(stream);
         const numRecCh = Math.min(2, micSource.channelCount || 2);
@@ -2133,7 +2195,7 @@
 
         startAnimationLoop();
         const namesLabel = armedTracks.map(t => t.name).join(", ");
-        showToast(`Recording (${numRecCh}ch) on ${namesLabel}...`);
+        showToast(`Recording (${numRecCh}ch) on ${namesLabel} — Click active...`);
       }
 
       function stopRecording() {
@@ -2604,7 +2666,6 @@
         e.target.value = "";
       });
 
-      /* Single unified Inline Mixing Box per track: Low, Mid, High, Delay, Reverb, Ratio with +/- step buttons */
       function buildInlineMixBox(track, fxBtn) {
         const box = document.createElement("div");
         box.className = "inline-mix-box";
@@ -3249,16 +3310,24 @@
       countInToggle.addEventListener("change", () => scheduleAutoSave(300));
       metronomeToggle.addEventListener("change", () => {
         if (isPlaying && audioCtx) {
-          scheduleMetronome(audioCtx, getCurrentPlayhead());
+          if (metronomeToggle.checked) {
+            scheduleMetronome(audioCtx, getCurrentPlayhead(), audioCtx.currentTime);
+          } else {
+            stopMetronomeScheduler();
+          }
         }
         scheduleAutoSave(300);
       });
       bpmInput.addEventListener("change", () => {
-        if (isPlaying && audioCtx) {
-          scheduleMetronome(audioCtx, getCurrentPlayhead());
+        if (isPlaying && audioCtx && metronomeToggle.checked) {
+          scheduleMetronome(audioCtx, getCurrentPlayhead(), audioCtx.currentTime);
         }
         scheduleAutoSave(300);
       });
+
+      clickVolRange.addEventListener("input", () => setClickVolumeValue(Number(clickVolRange.value)));
+      clickVolMinus.addEventListener("click", () => setClickVolumeValue(clickVolume - 0.05));
+      clickVolPlus.addEventListener("click", () => setClickVolumeValue(clickVolume + 0.05));
 
       tempoRange.addEventListener("input", () => {
         setTempoValue(Number(tempoRange.value));

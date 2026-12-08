@@ -1058,7 +1058,6 @@
         };
       }
 
-      // Only show count-in during initial 1-2-3-4 count-in; never count afterwards
       function setCountInBadgeState(mode, text) {
         if (!countInBadge) return;
         countInBadge.classList.remove("active", "rec-beat", "live-beat");
@@ -1807,7 +1806,6 @@
         return inputNode;
       }
 
-      // Only used for the initial 1-2-3-4 count-in before recording begins
       function createCountInTone(ctx, targetBus, isDownbeat, startAt, peakGain = 0.34) {
         if (!ctx || !targetBus) return;
         try {
@@ -2037,6 +2035,7 @@
         }
       });
 
+      // Strictly lock to interface / external USB audio when selected so room/ambient mic isn't blended in
       async function openTrackInputStream(track) {
         const useRaw = track.rawInput !== undefined ? !!track.rawInput : true;
         const baseAudio = {
@@ -2048,20 +2047,53 @@
 
         if (track.inputMode === "usb_interface" && navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
           try {
-            const list = await navigator.mediaDevices.enumerateDevices();
-            const usbInput = list.find(
-              d =>
-                d.kind === "audioinput" &&
-                /usb|interface|codec|line|scarlett|focusrite|behringer|steinberg|yamaha|presonus|audient|motu|roland|zoom|depusheng|alabs/i.test(
-                  d.label || ""
-                )
+            let list = await navigator.mediaDevices.enumerateDevices();
+            let inputs = list.filter(d => d.kind === "audioinput" && d.deviceId);
+
+            // If labels are empty before permission, request once briefly to reveal labels
+            if (inputs.length > 0 && inputs.every(d => !d.label)) {
+              const probe = await navigator.mediaDevices.getUserMedia({ audio: true });
+              probe.getTracks().forEach(t => t.stop());
+              list = await navigator.mediaDevices.enumerateDevices();
+              inputs = list.filter(d => d.kind === "audioinput" && d.deviceId);
+            }
+
+            const usbInput = inputs.find(d =>
+              /usb|interface|codec|line|scarlett|focusrite|behringer|steinberg|yamaha|presonus|audient|motu|roland|zoom|depusheng|alabs|dac|audio device/i.test(
+                d.label || ""
+              )
             );
+
             if (usbInput && usbInput.deviceId) {
-              try {
-                return await navigator.mediaDevices.getUserMedia({
-                  audio: { ...baseAudio, deviceId: { exact: usbInput.deviceId } }
-                });
-              } catch (_) {}
+              const stream = await navigator.mediaDevices.getUserMedia({
+                audio: {
+                  ...baseAudio,
+                  deviceId: { exact: usbInput.deviceId },
+                  echoCancellation: false,
+                  noiseSuppression: false,
+                  autoGainControl: false
+                }
+              });
+              showToast(`Input locked: ${usbInput.label || "USB Interface"}`);
+              return stream;
+            }
+
+            // If a non-default / external device exists that isn't an internal/webcam/array mic, use it
+            const nonInternal = inputs.find(
+              d => !/internal|built-?in|microphone array|webcam|facetime|ir camera/i.test(d.label || "")
+            );
+            if (nonInternal && nonInternal.deviceId) {
+              const stream = await navigator.mediaDevices.getUserMedia({
+                audio: {
+                  ...baseAudio,
+                  deviceId: { exact: nonInternal.deviceId },
+                  echoCancellation: false,
+                  noiseSuppression: false,
+                  autoGainControl: false
+                }
+              });
+              showToast(`Input locked: ${nonInternal.label || "External Audio"}`);
+              return stream;
             }
           } catch (_) {}
         }

@@ -776,7 +776,7 @@
     <div class="transport-group">
       <button id="playBtn" title="Play">▶ Play</button>
       <button id="stopBtn" title="Stop">⏹ Stop</button>
-      <button id="recordBtn" class="btn-rec" title="Record (1-2-3-4 Count-In)">● Record</button>
+      <button id="recordBtn" class="btn-rec" title="Record (Auto 1-2-3-4 Count-In)">● Record</button>
       <button id="selectModeBtn" class="btn-select-mode" title="Toggle Drag-to-Select Region (or hold Shift + Drag)">✂️ Select</button>
       <button id="deleteSelBtn" class="btn-delete-sel" title="Delete Selected Audio Region (Delete / Backspace)" disabled>🗑 Delete Sel</button>
       <div id="countInBadge" class="count-in-badge">COUNT-IN: --</div>
@@ -893,7 +893,6 @@
       let masterGain = null;
       let clickGain = null;
       let countInGain = null;
-      let audioDevices = [];
 
       let tracks = [];
       let trackCounter = 0;
@@ -986,6 +985,9 @@
       const masterVolPlus = document.getElementById("masterVolPlus");
       const masterVolVal = document.getElementById("masterVolVal");
       const toastEl = document.getElementById("toast");
+
+      // Keep 1-2-3-4 auto count-in enabled by default every time Record is pressed
+      countInToggle.checked = true;
 
       function setCountInBadgeState(mode, text) {
         if (!countInBadge) return;
@@ -1308,8 +1310,7 @@
             muted: !!t.muted,
             solo: !!t.solo,
             rawInput: !!t.rawInput,
-            inputMode: t.inputMode || "default",
-            deviceId: t.deviceId || "",
+            inputMode: t.inputMode === "usb_interface" ? "usb_interface" : "default",
             volume: t.volume,
             pan: t.pan,
             mixOpen: !!t.mixOpen,
@@ -1326,7 +1327,7 @@
             bpm: Number(bpmInput.value) || 120,
             clickEnabled: !!metronomeToggle.checked,
             clickVolume,
-            countInEnabled: !!countInToggle.checked,
+            countInEnabled: true,
             countInVolume,
             tempoRate,
             keySemitones,
@@ -1392,7 +1393,7 @@
           if (typeof data.settings.bpm === "number") bpmInput.value = data.settings.bpm;
           if (typeof data.settings.clickEnabled === "boolean") metronomeToggle.checked = data.settings.clickEnabled;
           if (typeof data.settings.clickVolume === "number") clickVolume = data.settings.clickVolume;
-          if (typeof data.settings.countInEnabled === "boolean") countInToggle.checked = data.settings.countInEnabled;
+          countInToggle.checked = true;
           if (typeof data.settings.countInVolume === "number") countInVolume = data.settings.countInVolume;
           if (typeof data.settings.tempoRate === "number") {
             tempoRate = data.settings.tempoRate;
@@ -1450,7 +1451,6 @@
             solo: !!item.solo,
             rawInput: item.rawInput !== undefined ? !!item.rawInput : true,
             inputMode: item.inputMode === "usb_interface" ? "usb_interface" : "default",
-            deviceId: item.deviceId || "",
             volume: typeof item.volume === "number" ? item.volume : 1.0,
             pan: typeof item.pan === "number" ? item.pan : 0,
             mixOpen: !!item.mixOpen,
@@ -1549,65 +1549,6 @@
         }
       }
 
-      function populateTrackInputSelects() {
-        tracks.forEach(track => {
-          const sel = document.getElementById(`input-sel-${track.id}`);
-          if (!sel) return;
-
-          const prevVal = sel.value;
-          const opts = [
-            { value: "default", label: "Default Input" },
-            { value: "usb_interface", label: "Default Interface / USB Audio" }
-          ];
-
-          const seenIds = new Set(["default", "usb_interface"]);
-          audioDevices.forEach((dev, idx) => {
-            if (!dev.deviceId || seenIds.has(dev.deviceId)) return;
-            seenIds.add(dev.deviceId);
-            const cleanLabel = (dev.label || "").trim() || `Audio Input ${idx + 1} (${dev.deviceId.slice(0, 6)})`;
-            opts.push({
-              value: `dev:${dev.deviceId}`,
-              label: cleanLabel
-            });
-          });
-
-          sel.innerHTML = "";
-          opts.forEach(o => {
-            const optionEl = document.createElement("option");
-            optionEl.value = o.value;
-            optionEl.textContent = o.label;
-            sel.appendChild(optionEl);
-          });
-
-          if (track.deviceId && opts.some(o => o.value === `dev:${track.deviceId}`)) {
-            sel.value = `dev:${track.deviceId}`;
-          } else if (track.inputMode === "usb_interface") {
-            sel.value = "usb_interface";
-          } else if (opts.some(o => o.value === prevVal)) {
-            sel.value = prevVal;
-          } else {
-            sel.value = "default";
-          }
-        });
-      }
-
-      async function refreshAudioInputs(requestPermission = false) {
-        try {
-          if (requestPermission && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-            const hasLabels = audioDevices.some(d => d.label && d.label.trim().length > 0);
-            if (!hasLabels) {
-              const tempStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-              tempStream.getTracks().forEach(t => t.stop());
-            }
-          }
-          if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
-            const devices = await navigator.mediaDevices.enumerateDevices();
-            audioDevices = devices.filter(d => d.kind === "audioinput");
-            populateTrackInputSelects();
-          }
-        } catch (err) {}
-      }
-
       function createTrack(name, skipAutoSave = false) {
         trackCounter += 1;
         const track = {
@@ -1618,7 +1559,6 @@
           solo: false,
           rawInput: true,
           inputMode: "default",
-          deviceId: "",
           volume: 1.0,
           pan: 0,
           mixOpen: false,
@@ -1727,9 +1667,10 @@
         return tracks.some(t => t.solo);
       }
 
+      // Muted track is always silent; Solo mutes non-soloed tracks
       function isTrackAudible(track) {
-        if (track.muted) return false;
-        if (anyTrackSoloed()) return track.solo;
+        if (!track || track.muted) return false;
+        if (anyTrackSoloed()) return !!track.solo;
         return true;
       }
 
@@ -2128,34 +2069,24 @@
           autoGainControl: !useRaw
         };
 
-        await refreshAudioInputs(true);
-
-        if (track.deviceId) {
+        if (track.inputMode === "usb_interface" && navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
           try {
-            return await navigator.mediaDevices.getUserMedia({
-              audio: { ...baseAudio, deviceId: { exact: track.deviceId } }
-            });
-          } catch (_) {
-            try {
-              return await navigator.mediaDevices.getUserMedia({
-                audio: { deviceId: { exact: track.deviceId } }
-              });
-            } catch (_) {}
-          }
-        }
-
-        if (track.inputMode === "usb_interface") {
-          const usbDev = audioDevices.find(d =>
-            /usb|interface|codec|line|scarlett|focusrite|behringer|steinberg|yamaha|presonus|audient|motu|roland|zoom|depusheng|alabs/i.test(d.label || "")
-          );
-          if (usbDev && usbDev.deviceId) {
-            track.deviceId = usbDev.deviceId;
-            try {
-              return await navigator.mediaDevices.getUserMedia({
-                audio: { ...baseAudio, deviceId: { exact: usbDev.deviceId } }
-              });
-            } catch (_) {}
-          }
+            const list = await navigator.mediaDevices.enumerateDevices();
+            const usbInput = list.find(
+              d =>
+                d.kind === "audioinput" &&
+                /usb|interface|codec|line|scarlett|focusrite|behringer|steinberg|yamaha|presonus|audient|motu|roland|zoom|depusheng|alabs/i.test(
+                  d.label || ""
+                )
+            );
+            if (usbInput && usbInput.deviceId) {
+              try {
+                return await navigator.mediaDevices.getUserMedia({
+                  audio: { ...baseAudio, deviceId: { exact: usbInput.deviceId } }
+                });
+              } catch (_) {}
+            }
+          } catch (_) {}
         }
 
         return await navigator.mediaDevices.getUserMedia({ audio: baseAudio });
@@ -2183,6 +2114,9 @@
           return;
         }
 
+        // Always include 1-2-3-4 auto count-in on every Record press
+        countInToggle.checked = true;
+
         const primaryArmed = armedTracks[0];
         const ctx = ensureAudioContext();
         await ensureResumedContext(ctx);
@@ -2199,50 +2133,43 @@
           }
         }
 
-        await refreshAudioInputs(false);
+        isCountingIn = true;
+        pendingCountInStream = stream;
+        pendingCountInArmedTracks = armedTracks;
+        recordBtn.classList.add("counting");
+        recordBtn.textContent = "⏳ 1-2-3-4...";
 
-        if (countInToggle && countInToggle.checked) {
-          isCountingIn = true;
-          pendingCountInStream = stream;
-          pendingCountInArmedTracks = armedTracks;
-          recordBtn.classList.add("counting");
-          recordBtn.textContent = "⏳ Cancel (1-2-3-4)";
+        const bpm = Math.max(40, Math.min(240, Number(bpmInput.value) || 120));
+        const beatMs = Math.max(150, ((60 / bpm) * 1000) / Math.max(0.1, tempoRate));
 
-          const bpm = Math.max(40, Math.min(240, Number(bpmInput.value) || 120));
-          const beatMs = Math.max(150, ((60 / bpm) * 1000) / Math.max(0.1, tempoRate));
+        const runBeat = beatNum => {
+          if (!isCountingIn) return;
+          setCountInBadgeState("countin", `COUNT-IN: ${beatNum}`);
+          playCountInBeep(ctx, beatNum);
+        };
 
-          const runBeat = beatNum => {
+        runBeat(1);
+        countInTimers.push(setTimeout(() => runBeat(2), beatMs));
+        countInTimers.push(setTimeout(() => runBeat(3), beatMs * 2));
+        countInTimers.push(setTimeout(() => runBeat(4), beatMs * 3));
+        countInTimers.push(
+          setTimeout(() => {
             if (!isCountingIn) return;
-            setCountInBadgeState("countin", `COUNT-IN: ${beatNum}`);
-            playCountInBeep(ctx, beatNum);
-          };
+            isCountingIn = false;
+            countInTimers.forEach(id => clearTimeout(id));
+            countInTimers = [];
+            countInOscNodes.forEach(osc => {
+              try { osc.stop(); } catch (_) {}
+              try { osc.disconnect(); } catch (_) {}
+            });
+            countInOscNodes = [];
+            setCountInBadgeState("idle", "COUNT-IN: --");
+            recordBtn.classList.remove("counting");
+            recordBtn.textContent = "● Record";
 
-          runBeat(1);
-          countInTimers.push(setTimeout(() => runBeat(2), beatMs));
-          countInTimers.push(setTimeout(() => runBeat(3), beatMs * 2));
-          countInTimers.push(setTimeout(() => runBeat(4), beatMs * 3));
-          countInTimers.push(
-            setTimeout(() => {
-              if (!isCountingIn) return;
-              isCountingIn = false;
-              countInTimers.forEach(id => clearTimeout(id));
-              countInTimers = [];
-              countInOscNodes.forEach(osc => {
-                try { osc.stop(); } catch (_) {}
-                try { osc.disconnect(); } catch (_) {}
-              });
-              countInOscNodes = [];
-              setCountInBadgeState("idle", "COUNT-IN: --");
-              recordBtn.classList.remove("counting");
-              recordBtn.textContent = "● Record";
-
-              beginLiveCapture(ctx, stream, armedTracks);
-            }, beatMs * 4)
-          );
-          return;
-        }
-
-        beginLiveCapture(ctx, stream, armedTracks);
+            beginLiveCapture(ctx, stream, armedTracks);
+          }, beatMs * 4)
+        );
       }
 
       function beginLiveCapture(ctx, stream, armedTracks) {
@@ -2269,15 +2196,20 @@
         recordBtn.textContent = "⏹ Stop Rec";
         updateLiveCountingDisplay(playheadSec);
 
+        const combinedRate = tempoRate * getSemitoneRate();
+
+        // Play non-armed audible tracks (muted tracks stay silent)
         tracks.forEach(track => {
           if (activeRecTrackIds.includes(track.id)) return;
           if (!track.clip || !track.clip.buffer || !isTrackAudible(track)) return;
           const clipStart = track.clip.offsetSec || 0;
-          const clipEnd = clipStart + track.clip.buffer.duration;
+          const clipDuration = track.clip.buffer.duration / tempoRate;
+          const clipEnd = clipStart + clipDuration;
           if (playheadSec >= clipEnd) return;
 
           const src = ctx.createBufferSource();
           src.buffer = track.clip.buffer;
+          src.playbackRate.value = combinedRate;
 
           const trackGain = ctx.createGain();
           trackGain.gain.value = track.volume;
@@ -2291,9 +2223,11 @@
           trackGain.connect(masterGain);
 
           if (playheadSec < clipStart) {
-            src.start(captureStartAudioTime + (clipStart - playheadSec), 0);
+            const delaySec = (clipStart - playheadSec) / tempoRate;
+            src.start(captureStartAudioTime + delaySec, 0);
           } else {
-            src.start(captureStartAudioTime, playheadSec - clipStart);
+            const bufferOffset = (playheadSec - clipStart) * combinedRate;
+            src.start(captureStartAudioTime, bufferOffset);
           }
           activeSources.push(src);
         });
@@ -2451,7 +2385,6 @@
 
         try {
           const stream = await openTrackInputStream(track);
-          await refreshAudioInputs(false);
           const ctx = new AudioCtx();
           const src = ctx.createMediaStreamSource(stream);
 
@@ -2993,10 +2926,17 @@
           const muteBtn = document.createElement("button");
           muteBtn.className = `btn-icon btn-mute ${track.muted ? "active" : ""}`;
           muteBtn.textContent = "M";
-          muteBtn.title = "Mute";
+          muteBtn.title = "Mute Track (Silent during playback & recording)";
           muteBtn.addEventListener("click", () => {
             track.muted = !track.muted;
-            renderTracks();
+            if (isPlaying && !isCountingIn) {
+              const cur = getCurrentPlayhead();
+              playheadSec = cur;
+              anchorTimeSec = cur;
+              startPlayback(cur);
+            } else {
+              renderTracks();
+            }
             scheduleAutoSave(300);
           });
 
@@ -3006,7 +2946,14 @@
           soloBtn.title = "Solo";
           soloBtn.addEventListener("click", () => {
             track.solo = !track.solo;
-            renderTracks();
+            if (isPlaying && !isCountingIn) {
+              const cur = getCurrentPlayhead();
+              playheadSec = cur;
+              anchorTimeSec = cur;
+              startPlayback(cur);
+            } else {
+              renderTracks();
+            }
             scheduleAutoSave(300);
           });
 
@@ -3058,19 +3005,13 @@
           ioRow.className = "track-io-row";
 
           const inputSel = document.createElement("select");
-          inputSel.id = `input-sel-${track.id}`;
+          inputSel.innerHTML = `
+            <option value="default">Default Input</option>
+            <option value="usb_interface">Default Interface / USB Audio</option>
+          `;
+          inputSel.value = track.inputMode || "default";
           inputSel.addEventListener("change", async () => {
-            const val = inputSel.value;
-            if (val.startsWith("dev:")) {
-              track.deviceId = val.slice(4);
-              track.inputMode = "device";
-            } else if (val === "usb_interface") {
-              track.deviceId = "";
-              track.inputMode = "usb_interface";
-            } else {
-              track.deviceId = "";
-              track.inputMode = "default";
-            }
+            track.inputMode = inputSel.value;
             if (micCheckers.has(track.id)) {
               stopMicCheck(track.id);
               await toggleMicCheck(track);
@@ -3292,7 +3233,6 @@
           tracksContainer.appendChild(row);
         });
 
-        populateTrackInputSelects();
         drawAllWaveforms();
       }
 
@@ -3447,7 +3387,6 @@
 
       addTrackBtn.addEventListener("click", () => {
         createTrack();
-        refreshAudioInputs(false);
       });
 
       loadAudioBtn.addEventListener("click", () => {
@@ -3478,7 +3417,10 @@
 
       recordBtn.addEventListener("click", triggerRecording);
 
-      countInToggle.addEventListener("change", () => scheduleAutoSave(300));
+      countInToggle.addEventListener("change", () => {
+        countInToggle.checked = true;
+        scheduleAutoSave(300);
+      });
 
       metronomeToggle.addEventListener("change", () => {
         if (isPlaying && audioCtx) {
@@ -3545,7 +3487,7 @@
           t1.armed = true;
           createTrack("Track 2", true);
         }
-        refreshAudioInputs(false);
+        countInToggle.checked = true;
         updateTimecodeDisplay(playheadSec);
         setCountInBadgeState("idle", "COUNT-IN: --");
       })();

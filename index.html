@@ -4,7 +4,7 @@
   <!-- Google Tag Manager -->
   <script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
   new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
-  j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+  j=d.getElementsByTagName(s)[0],dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
   'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
   })(window,document,'script','dataLayer','GTM-5QMBXXMB');</script>
   <!-- End Google Tag Manager -->
@@ -897,6 +897,7 @@
       let tracks = [];
       let trackCounter = 0;
       const DEFAULT_PIXELS_PER_SEC = 60;
+      const MAX_TRACK_LINE_SEC = 86400;
       let pixelsPerSec = DEFAULT_PIXELS_PER_SEC;
       let masterVolume = 1.0;
       let clickVolume = 0.65;
@@ -935,10 +936,15 @@
       let activeRecSource = null;
       let activeRecMeterNode = null;
       let activeRecProcessor = null;
-      let activeRecChunks = [];
+      let activeRecBuffers = [];
+      let activeRecSampleCount = 0;
+      let activeRecChannelsCount = 1;
       let activeRecEnvelope = [];
+      let activeRecLastEnvSec = -1;
       let activeRecTrackIds = [];
       let activeRecStartSec = 0;
+      let lastDrawnCanvasWidth = 0;
+      let lastDrawUiTime = 0;
 
       let activeSources = [];
 
@@ -986,8 +992,92 @@
       const masterVolVal = document.getElementById("masterVolVal");
       const toastEl = document.getElementById("toast");
 
-      // Keep 1-2-3-4 auto count-in enabled by default every time Record is pressed
       countInToggle.checked = true;
+
+      function appendRecordingSampleBlock(srcChannels, numCh, blockLen) {
+        if (blockLen <= 0) return;
+        activeRecChannelsCount = Math.max(activeRecChannelsCount, numCh);
+
+        const segCapacity = 2880000;
+        let currentSeg = activeRecBuffers[activeRecBuffers.length - 1];
+
+        if (!currentSeg || currentSeg.used + blockLen > currentSeg.capacity || currentSeg.numCh < numCh) {
+          const allocCap = Math.max(segCapacity, blockLen * 4);
+          const chData = [];
+          for (let c = 0; c < numCh; c++) {
+            chData.push(new Float32Array(allocCap));
+          }
+          currentSeg = {
+            capacity: allocCap,
+            used: 0,
+            numCh,
+            chData
+          };
+          activeRecBuffers.push(currentSeg);
+        }
+
+        const writeIdx = currentSeg.used;
+        for (let c = 0; c < numCh; c++) {
+          const src = srcChannels[c] || srcChannels[0];
+          currentSeg.chData[c].set(src.subarray(0, blockLen), writeIdx);
+        }
+        currentSeg.used += blockLen;
+        activeRecSampleCount += blockLen;
+      }
+
+      // Single-track MixPad-style all-in-one layer merge:
+      // Combines existing music/vocal/harmony audio on the track with newly recorded audio
+      function mergeRecordingOntoTrack(ctx, track, recBuffer, startSec) {
+        const sampleRate = ctx.sampleRate;
+        const numCh = Math.max(1, recBuffer.numberOfChannels);
+        const recLen = recBuffer.length;
+        const recStartSample = Math.max(0, Math.floor(Math.max(0, startSec) * sampleRate));
+        const recEndSample = recStartSample + recLen;
+
+        if (!track.clip || !track.clip.buffer) {
+          const outBuf = ctx.createBuffer(numCh, recEndSample, sampleRate);
+          for (let ch = 0; ch < numCh; ch++) {
+            const srcData = recBuffer.getChannelData(Math.min(ch, recBuffer.numberOfChannels - 1));
+            outBuf.getChannelData(ch).set(srcData, recStartSample);
+          }
+          return {
+            buffer: outBuf,
+            offsetSec: 0,
+            peaks: computePeaks(outBuf)
+          };
+        }
+
+        const oldBuf = track.clip.buffer;
+        const oldOffsetSample = Math.max(0, Math.floor((track.clip.offsetSec || 0) * sampleRate));
+        const oldEndSample = oldOffsetSample + oldBuf.length;
+        const totalLen = Math.max(1, Math.min(sampleRate * MAX_TRACK_LINE_SEC, Math.max(oldEndSample, recEndSample)));
+        const outChCount = Math.max(numCh, oldBuf.numberOfChannels);
+
+        const outBuf = ctx.createBuffer(outChCount, totalLen, sampleRate);
+        for (let ch = 0; ch < outChCount; ch++) {
+          const dst = outBuf.getChannelData(ch);
+          if (ch < oldBuf.numberOfChannels) {
+            const oldData = oldBuf.getChannelData(ch);
+            const copyLen = Math.min(oldData.length, totalLen - oldOffsetSample);
+            if (copyLen > 0) {
+              dst.set(oldData.subarray(0, copyLen), oldOffsetSample);
+            }
+          }
+          const recSrc = recBuffer.getChannelData(Math.min(ch, recBuffer.numberOfChannels - 1));
+          const recCopyLen = Math.min(recSrc.length, totalLen - recStartSample);
+          for (let i = 0; i < recCopyLen; i++) {
+            // Mix/layer new vocal/harmony/music onto existing single track cleanly without clipping
+            const mixed = dst[recStartSample + i] + recSrc[i];
+            dst[recStartSample + i] = Math.max(-1, Math.min(1, mixed));
+          }
+        }
+
+        return {
+          buffer: outBuf,
+          offsetSec: 0,
+          peaks: computePeaks(outBuf)
+        };
+      }
 
       function setCountInBadgeState(mode, text) {
         if (!countInBadge) return;
@@ -1067,7 +1157,7 @@
             if (endSec > maxEnd) maxEnd = endSec;
           }
         });
-        return maxEnd;
+        return Math.min(MAX_TRACK_LINE_SEC, maxEnd);
       }
 
       function clearSelection() {
@@ -1582,7 +1672,7 @@
             }
           : null;
         track.undoStack.push(snapshot);
-        if (track.undoStack.length > 25) {
+        if (track.undoStack.length > 10) {
           track.undoStack.shift();
         }
       }
@@ -1612,10 +1702,10 @@
         renderTracks();
         syncTimelineScroll(playheadSec, playheadSec === 0);
         scheduleAutoSave(250, true);
-        showToast(`${track.name} reset to ${formatTime(resetSec)}. Ready to re-record.`);
+        showToast(`${track.name} reverted to previous layer.`);
       }
 
-      function computePeaks(audioBuffer, numBuckets = 400) {
+      function computePeaks(audioBuffer, numBuckets = 900) {
         const ch0 = audioBuffer.getChannelData(0);
         const ch1 = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : ch0;
         const len = ch0.length;
@@ -1638,9 +1728,13 @@
 
       function formatTime(sec) {
         const clamped = Math.max(0, sec);
-        const mins = Math.floor(clamped / 60);
+        const hrs = Math.floor(clamped / 3600);
+        const mins = Math.floor((clamped % 3600) / 60);
         const secs = Math.floor(clamped % 60);
         const hundredths = Math.floor((clamped - Math.floor(clamped)) * 100);
+        if (hrs > 0) {
+          return `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}.${String(hundredths).padStart(2, "0")}`;
+        }
         return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}.${String(hundredths).padStart(2, "0")}`;
       }
 
@@ -1648,7 +1742,7 @@
         if (!isPlaying || isCountingIn) return playheadSec;
         const ctx = ensureAudioContext();
         const rateFactor = isRecording ? 1 : tempoRate;
-        const rawSec = Math.max(0, anchorTimeSec + (ctx.currentTime - anchorCtxTime) * rateFactor);
+        const rawSec = Math.min(MAX_TRACK_LINE_SEC, Math.max(0, anchorTimeSec + (ctx.currentTime - anchorCtxTime) * rateFactor));
 
         if (!isRecording) {
           const maxClipEnd = getMaxClipsEndSec();
@@ -1667,7 +1761,6 @@
         return tracks.some(t => t.solo);
       }
 
-      // Muted track is always silent; Solo mutes non-soloed tracks
       function isTrackAudible(track) {
         if (!track || track.muted) return false;
         if (anyTrackSoloed()) return !!track.solo;
@@ -2009,7 +2102,7 @@
       function scrubToSec(targetSec) {
         if (isRecording || isCountingIn) return;
         const ctx = ensureAudioContext();
-        playheadSec = Math.max(0, targetSec);
+        playheadSec = Math.min(MAX_TRACK_LINE_SEC, Math.max(0, targetSec));
         anchorTimeSec = playheadSec;
         anchorCtxTime = ctx.currentTime;
         updateTimecodeDisplay(playheadSec);
@@ -2114,7 +2207,6 @@
           return;
         }
 
-        // Always include 1-2-3-4 auto count-in on every Record press
         countInToggle.checked = true;
 
         const primaryArmed = armedTracks[0];
@@ -2176,8 +2268,13 @@
         activeRecStream = stream;
         activeRecTrackIds = armedTracks.map(t => t.id);
         activeRecStartSec = getCurrentPlayhead();
-        activeRecChunks = [];
+        activeRecBuffers = [];
+        activeRecSampleCount = 0;
+        activeRecChannelsCount = 1;
         activeRecEnvelope = [];
+        activeRecLastEnvSec = -1;
+        lastDrawnCanvasWidth = 0;
+        lastDrawUiTime = 0;
         pendingCountInStream = null;
         pendingCountInArmedTracks = null;
         clearSelection();
@@ -2198,9 +2295,9 @@
 
         const combinedRate = tempoRate * getSemitoneRate();
 
-        // Play non-armed audible tracks (muted tracks stay silent)
+        // Play existing music/vocal/harmony clips on tracks (including the armed single track)
+        // so you can sing or add harmonies right along with it
         tracks.forEach(track => {
-          if (activeRecTrackIds.includes(track.id)) return;
           if (!track.clip || !track.clip.buffer || !isTrackAudible(track)) return;
           const clipStart = track.clip.offsetSec || 0;
           const clipDuration = track.clip.buffer.duration / tempoRate;
@@ -2241,35 +2338,41 @@
           const micSource = captureCtx.createMediaStreamSource(stream);
           const numRecCh = Math.min(2, Math.max(1, micSource.channelCount || 2));
 
-          const processor = captureCtx.createScriptProcessor(2048, numRecCh, numRecCh);
+          const processor = captureCtx.createScriptProcessor(4096, numRecCh, numRecCh);
           const silentSink = captureCtx.createGain();
           silentSink.gain.value = 0;
 
           processor.onaudioprocess = evt => {
             if (!isRecording) return;
-            const channels = [];
+            const blockLen = evt.inputBuffer.length;
+            const srcChannels = [];
             let maxAbs = 0;
             let clipped = false;
 
             for (let ch = 0; ch < numRecCh; ch++) {
               const rawCh = evt.inputBuffer.getChannelData(ch);
-              const copy = new Float32Array(rawCh.length);
-              for (let i = 0; i < rawCh.length; i++) {
-                const v = rawCh[i];
-                copy[i] = v;
-                const abs = Math.abs(v);
+              srcChannels.push(rawCh);
+              for (let i = 0; i < blockLen; i += 8) {
+                const abs = Math.abs(rawCh[i]);
                 if (abs > maxAbs) maxAbs = abs;
                 if (abs >= 0.99) clipped = true;
               }
-              channels.push(copy);
             }
 
-            activeRecChunks.push(channels);
-            activeRecEnvelope.push({
-              sec: getCurrentPlayhead(),
-              level: Math.min(1, maxAbs),
-              clipped
-            });
+            appendRecordingSampleBlock(srcChannels, numRecCh, blockLen);
+
+            const curSec = getCurrentPlayhead();
+            if (curSec - activeRecLastEnvSec >= 0.08 || clipped) {
+              activeRecLastEnvSec = curSec;
+              if (activeRecEnvelope.length > 72000) {
+                activeRecEnvelope.shift();
+              }
+              activeRecEnvelope.push({
+                sec: curSec,
+                level: Math.min(1, maxAbs),
+                clipped
+              });
+            }
 
             const pct = Math.min(100, maxAbs * 115);
             activeRecTrackIds.forEach(id => setTrackMeter(id, pct, clipped));
@@ -2288,7 +2391,7 @@
 
         startAnimationLoop();
         const namesLabel = armedTracks.map(t => t.name).join(", ");
-        showToast(`Recording on ${namesLabel}...`);
+        showToast(`Recording & layering onto ${namesLabel}...`);
       }
 
       function stopRecording() {
@@ -2315,43 +2418,37 @@
         }
 
         const targetTracks = tracks.filter(t => activeRecTrackIds.includes(t.id));
-        const numChunks = activeRecChunks.length;
-        const numCh = numChunks > 0 ? activeRecChunks[0].length : 1;
-        const totalSamples = numChunks > 0
-          ? activeRecChunks.reduce((acc, chArr) => acc + chArr[0].length, 0)
-          : 0;
+        const numCh = Math.max(1, activeRecChannelsCount);
+        const totalSamples = activeRecSampleCount;
 
         playheadSec = 0;
         anchorTimeSec = 0;
 
         if (targetTracks.length > 0 && totalSamples > 0 && audioCtx) {
-          const buffer = audioCtx.createBuffer(numCh, totalSamples, audioCtx.sampleRate);
+          const recBuffer = audioCtx.createBuffer(numCh, totalSamples, audioCtx.sampleRate);
           for (let ch = 0; ch < numCh; ch++) {
-            const chOut = buffer.getChannelData(ch);
+            const chOut = recBuffer.getChannelData(ch);
             let offset = 0;
-            for (let b = 0; b < numChunks; b++) {
-              const block = activeRecChunks[b][ch] || activeRecChunks[b][0];
-              chOut.set(block, offset);
-              offset += block.length;
+            for (let s = 0; s < activeRecBuffers.length; s++) {
+              const seg = activeRecBuffers[s];
+              const segCh = seg.chData[ch] || seg.chData[0];
+              if (segCh && seg.used > 0) {
+                chOut.set(segCh.subarray(0, seg.used), offset);
+                offset += seg.used;
+              }
             }
           }
 
-          const peaks = computePeaks(buffer);
-
           targetTracks.forEach(trk => {
             pushUndoState(trk);
-            trk.clip = {
-              buffer,
-              offsetSec: activeRecStartSec,
-              peaks
-            };
+            trk.clip = mergeRecordingOntoTrack(audioCtx, trk, recBuffer, activeRecStartSec);
             setTrackMeter(trk.id, 0, false);
           });
 
           renderTracks();
           scheduleAutoSave(150, true);
           const namesLabel = targetTracks.map(t => t.name).join(", ");
-          showToast(`Recorded ${buffer.duration.toFixed(1)}s on ${namesLabel} (Auto-saved).`);
+          showToast(`Layered ${formatTime(recBuffer.duration)} onto ${namesLabel} (Auto-saved).`);
         } else {
           targetTracks.forEach(trk => setTrackMeter(trk.id, 0, false));
           showToast("No input audio captured. Check interface/input selection.");
@@ -2361,9 +2458,14 @@
         activeRecSource = null;
         activeRecProcessor = null;
         activeRecMeterNode = null;
-        activeRecChunks = [];
+        activeRecBuffers = [];
+        activeRecSampleCount = 0;
+        activeRecChannelsCount = 1;
         activeRecEnvelope = [];
+        activeRecLastEnvSec = -1;
         activeRecTrackIds = [];
+        lastDrawnCanvasWidth = 0;
+        lastDrawUiTime = 0;
 
         setCountInBadgeState("idle", "COUNT-IN: --");
         updateTimecodeDisplay(0);
@@ -2443,6 +2545,7 @@
         }
       }
 
+      // Import/layer audio file onto track (merges onto existing single track if audio already exists)
       async function importAudioFile(track, file) {
         if (!file) return;
         const ctx = ensureAudioContext();
@@ -2450,11 +2553,16 @@
           const arrayBuf = await file.arrayBuffer();
           const decoded = await ctx.decodeAudioData(arrayBuf);
           pushUndoState(track);
-          track.clip = {
-            buffer: decoded,
-            offsetSec: getCurrentPlayhead(),
-            peaks: computePeaks(decoded)
-          };
+          const insertSec = getCurrentPlayhead();
+          if (track.clip && track.clip.buffer) {
+            track.clip = mergeRecordingOntoTrack(ctx, track, decoded, insertSec);
+          } else {
+            track.clip = {
+              buffer: decoded,
+              offsetSec: insertSec,
+              peaks: computePeaks(decoded)
+            };
+          }
           const cleanName = file.name.replace(/\.[^/.]+$/, "");
           if (track.name.startsWith("Track ") && cleanName) {
             track.name = cleanName;
@@ -2462,7 +2570,7 @@
           clearSelection();
           renderTracks();
           scheduleAutoSave(200, true);
-          showToast(`Loaded "${file.name}" into ${track.name} (Auto-saved).`);
+          showToast(`Added "${file.name}" to ${track.name} (Auto-saved).`);
         } catch (err) {
           showToast("Could not decode audio file.");
         }
@@ -2879,7 +2987,7 @@
 
           const backBtn = document.createElement("button");
           backBtn.className = "btn-icon btn-back";
-          backBtn.title = "Undo take & jump back to start to re-record";
+          backBtn.title = "Undo last layer/take on this track";
           backBtn.textContent = "↩ Back";
           backBtn.addEventListener("click", () => revertTrackTake(track));
 
@@ -2980,7 +3088,7 @@
           const loadBtn = document.createElement("button");
           loadBtn.className = "btn-icon";
           loadBtn.textContent = "Load";
-          loadBtn.title = "Load MP3 / WAV / Audio File";
+          loadBtn.title = "Load / Layer MP3 or WAV onto Track";
 
           const fileInput = document.createElement("input");
           fileInput.type = "file";
@@ -3152,13 +3260,15 @@
           timeline.className = "track-timeline";
 
           timeline.addEventListener("scroll", () => {
-            if (isPlaying || isRecording) return;
             const sl = timeline.scrollLeft;
             tracksContainer.querySelectorAll(".track-timeline").forEach(other => {
               if (other !== timeline && Math.abs(other.scrollLeft - sl) > 1) {
                 other.scrollLeft = sl;
               }
             });
+            if (isRecording) {
+              drawAllWaveforms();
+            }
           });
 
           const canvas = document.createElement("canvas");
@@ -3217,7 +3327,7 @@
           window.addEventListener("mousemove", e => {
             if (!draggingClip || !track.clip) return;
             const dx = e.clientX - dragStartX;
-            track.clip.offsetSec = Math.max(0, origOffsetSec + dx / pixelsPerSec);
+            track.clip.offsetSec = Math.min(MAX_TRACK_LINE_SEC, Math.max(0, origOffsetSec + dx / pixelsPerSec));
             drawAllWaveforms();
           });
 
@@ -3233,6 +3343,7 @@
           tracksContainer.appendChild(row);
         });
 
+        lastDrawnCanvasWidth = 0;
         drawAllWaveforms();
       }
 
@@ -3241,57 +3352,84 @@
         const currentSec = getCurrentPlayhead();
         const maxClipEnd = getMaxClipsEndSec();
 
-        let maxSec = Math.max(20, maxClipEnd + 3);
+        let maxSec = Math.max(20, maxClipEnd + 5, currentSec + 10);
         if (isRecording) {
-          maxSec = Math.max(maxSec, currentSec + 5);
+          maxSec = Math.max(maxSec, Math.ceil((currentSec + 30) / 30) * 30);
         }
+        maxSec = Math.min(MAX_TRACK_LINE_SEC, maxSec);
 
-        const widthPx = Math.max(640, Math.ceil(maxSec * pixelsPerSec));
+        const rawWidthPx = Math.max(640, Math.ceil(maxSec * pixelsPerSec));
+        const effectivePxPerSec = rawWidthPx > 32767 ? 32767 / Math.max(1, maxSec) : pixelsPerSec;
+        const widthPx = Math.min(32767, rawWidthPx);
+
+        const resizeCanvasNow = !isRecording || Math.abs(widthPx - lastDrawnCanvasWidth) >= 250 || lastDrawnCanvasWidth === 0;
+        if (resizeCanvasNow) {
+          lastDrawnCanvasWidth = widthPx;
+        }
 
         tracks.forEach(track => {
           const canvas = tracksContainer.querySelector(`canvas[data-track-id="${track.id}"]`);
           if (!canvas) return;
-          const heightPx = canvas.parentElement ? Math.max(150, canvas.parentElement.clientHeight) : 150;
-          const dpr = window.devicePixelRatio || 1;
-          canvas.width = widthPx * dpr;
-          canvas.height = heightPx * dpr;
-          canvas.style.width = `${widthPx}px`;
-          canvas.style.height = `${heightPx}px`;
+          const timelineEl = canvas.parentElement;
+          const heightPx = timelineEl ? Math.max(150, timelineEl.clientHeight) : 150;
+          const dpr = Math.min(2, window.devicePixelRatio || 1);
+
+          if (resizeCanvasNow) {
+            canvas.width = widthPx * dpr;
+            canvas.height = heightPx * dpr;
+            canvas.style.width = `${widthPx}px`;
+            canvas.style.height = `${heightPx}px`;
+          }
 
           const ctx = canvas.getContext("2d");
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          ctx.clearRect(0, 0, widthPx, heightPx);
+
+          const viewLeft = timelineEl ? timelineEl.scrollLeft : 0;
+          const viewWidth = timelineEl ? timelineEl.clientWidth : widthPx;
+          const drawStartX = Math.max(0, viewLeft - 120);
+          const drawEndX = Math.min(widthPx, viewLeft + viewWidth + 120);
+
+          ctx.clearRect(drawStartX, 0, Math.max(1, drawEndX - drawStartX), heightPx);
+
+          const gridStepSec = maxSec > 3600 ? 60 : maxSec > 600 ? 15 : 5;
+          const firstGridSec = Math.floor((drawStartX / effectivePxPerSec) / gridStepSec) * gridStepSec;
+          const lastGridSec = Math.min(Math.ceil(maxSec), Math.ceil((drawEndX / effectivePxPerSec) / gridStepSec) * gridStepSec);
 
           ctx.strokeStyle = "rgba(148, 163, 184, 0.1)";
           ctx.lineWidth = 1;
           ctx.fillStyle = "rgba(148, 163, 184, 0.55)";
           ctx.font = "11px ui-monospace, Menlo, monospace";
 
-          for (let s = 0; s <= Math.ceil(maxSec); s++) {
-            const x = s * pixelsPerSec;
+          for (let s = Math.max(0, firstGridSec); s <= lastGridSec; s += gridStepSec) {
+            const x = s * effectivePxPerSec;
             ctx.beginPath();
             ctx.moveTo(x, 0);
             ctx.lineTo(x, heightPx);
             ctx.stroke();
-            if (s % 5 === 0) {
-              ctx.fillText(`${s}s`, x + 4, 14);
+            if (s % (gridStepSec * 2) === 0 || gridStepSec >= 15) {
+              const label = s >= 3600 ? `${(s / 3600).toFixed(1)}h` : `${s}s`;
+              ctx.fillText(label, x + 4, 14);
             }
           }
 
           const midY = heightPx * 0.5;
           ctx.strokeStyle = "rgba(148, 163, 184, 0.14)";
           ctx.beginPath();
-          ctx.moveTo(0, midY);
-          ctx.lineTo(widthPx, midY);
+          ctx.moveTo(drawStartX, midY);
+          ctx.lineTo(drawEndX, midY);
           ctx.stroke();
 
           if (track.clip && track.clip.buffer && track.clip.peaks && track.clip.peaks.length > 0) {
-            const clipX = (track.clip.offsetSec || 0) * pixelsPerSec;
-            const clipW = track.clip.buffer.duration * pixelsPerSec;
+            const clipX = (track.clip.offsetSec || 0) * effectivePxPerSec;
+            const clipW = track.clip.buffer.duration * effectivePxPerSec;
             const audible = isTrackAudible(track);
 
-            ctx.fillStyle = audible ? "rgba(56, 189, 248, 0.12)" : "rgba(100, 116, 139, 0.12)";
-            ctx.fillRect(clipX, 18, clipW, heightPx - 26);
+            const visClipX = Math.max(clipX, drawStartX);
+            const visClipEnd = Math.min(clipX + clipW, drawEndX);
+            if (visClipEnd > visClipX) {
+              ctx.fillStyle = audible ? "rgba(56, 189, 248, 0.12)" : "rgba(100, 116, 139, 0.12)";
+              ctx.fillRect(visClipX, 18, visClipEnd - visClipX, heightPx - 26);
+            }
 
             ctx.strokeStyle = audible ? "rgba(56, 189, 248, 0.45)" : "rgba(100, 116, 139, 0.35)";
             ctx.strokeRect(clipX, 18, clipW, heightPx - 26);
@@ -3300,7 +3438,10 @@
             const ampScale = (heightPx * 0.38) * Math.min(1.4, track.volume);
             ctx.fillStyle = audible ? "#38bdf8" : "#64748b";
 
-            for (let i = 0; i < peaks.length; i++) {
+            const startIdx = Math.max(0, Math.floor(((drawStartX - clipX) / Math.max(1, clipW)) * peaks.length));
+            const endIdx = Math.min(peaks.length, Math.ceil(((drawEndX - clipX) / Math.max(1, clipW)) * peaks.length));
+
+            for (let i = startIdx; i < endIdx; i++) {
               const frac = i / peaks.length;
               const px = clipX + frac * clipW;
               const barW = Math.max(1.5, clipW / peaks.length);
@@ -3312,8 +3453,8 @@
           }
 
           if (selectionState && selectionState.trackId === track.id) {
-            const selX = selectionState.startSec * pixelsPerSec;
-            const selW = Math.max(2, (selectionState.endSec - selectionState.startSec) * pixelsPerSec);
+            const selX = selectionState.startSec * effectivePxPerSec;
+            const selW = Math.max(2, (selectionState.endSec - selectionState.startSec) * effectivePxPerSec);
             ctx.fillStyle = "rgba(239, 68, 68, 0.25)";
             ctx.fillRect(selX, 18, selW, heightPx - 26);
             ctx.strokeStyle = "#f87171";
@@ -3328,7 +3469,8 @@
 
             for (let i = 0; i < activeRecEnvelope.length; i++) {
               const pt = activeRecEnvelope[i];
-              const x = pt.sec * pixelsPerSec;
+              const x = pt.sec * effectivePxPerSec;
+              if (x < drawStartX - 10 || x > drawEndX + 10) continue;
               const amp = Math.max(1.5, pt.level * maxAmpPx);
               const topY = midY - amp;
               const botY = midY + amp;
@@ -3340,21 +3482,10 @@
               ctx.stroke();
             }
 
-            ctx.strokeStyle = "#fca5a5";
-            ctx.lineWidth = 1.6;
-            ctx.beginPath();
-            for (let i = 0; i < activeRecEnvelope.length; i++) {
-              const pt = activeRecEnvelope[i];
-              const x = pt.sec * pixelsPerSec;
-              const y = midY - Math.min(maxAmpPx, pt.level * maxAmpPx);
-              if (i === 0) ctx.moveTo(x, y);
-              else ctx.lineTo(x, y);
-            }
-            ctx.stroke();
             ctx.restore();
           }
 
-          const headX = currentSec * pixelsPerSec;
+          const headX = currentSec * effectivePxPerSec;
           ctx.strokeStyle = isRecording ? "#ef4444" : "#facc15";
           ctx.lineWidth = 2;
           ctx.beginPath();
@@ -3366,7 +3497,7 @@
 
       function startAnimationLoop() {
         cancelAnimationFrame(rafId);
-        const step = () => {
+        const step = nowMs => {
           if (!isPlaying && !isRecording) return;
           const cur = getCurrentPlayhead();
           const maxClipEnd = getMaxClipsEndSec();
@@ -3376,10 +3507,14 @@
             return;
           }
 
-          updateTimecodeDisplay(cur);
-          updateLiveCountingDisplay(cur);
-          drawAllWaveforms();
-          syncTimelineScroll(cur);
+          const minIntervalMs = isRecording ? 50 : 16;
+          if (!lastDrawUiTime || (nowMs - lastDrawUiTime) >= minIntervalMs) {
+            lastDrawUiTime = nowMs;
+            updateTimecodeDisplay(cur);
+            updateLiveCountingDisplay(cur);
+            drawAllWaveforms();
+            syncTimelineScroll(cur);
+          }
           rafId = requestAnimationFrame(step);
         };
         rafId = requestAnimationFrame(step);
@@ -3473,7 +3608,10 @@
         setMasterVolumeValue(masterVolume + 0.01);
       });
 
-      window.addEventListener("resize", drawAllWaveforms);
+      window.addEventListener("resize", () => {
+        lastDrawnCanvasWidth = 0;
+        drawAllWaveforms();
+      });
       window.addEventListener("beforeunload", () => {
         if (!isRecording && !isCountingIn) {
           writeAutoSaveNow(false);

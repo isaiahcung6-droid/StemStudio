@@ -235,22 +235,32 @@
       text-align: center;
     }
 
+    /* Always visible on top bar */
     .count-in-badge {
       font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.92rem;
+      font-size: 0.86rem;
       font-weight: 800;
-      color: #fef08a;
-      background: #78350f;
-      border: 1px solid var(--warn);
-      padding: 6px 12px;
+      color: var(--muted);
+      background: var(--panel);
+      border: 1px solid var(--border);
+      padding: 6px 11px;
       border-radius: 7px;
-      display: none;
-    }
-
-    .count-in-badge.active {
       display: inline-flex;
       align-items: center;
       gap: 6px;
+      transition: background 0.15s, border-color 0.15s, color 0.15s;
+    }
+
+    .count-in-badge.active {
+      color: #fef08a;
+      background: #78350f;
+      border-color: var(--warn);
+    }
+
+    .count-in-badge.live-beat {
+      color: #bae6fd;
+      background: #0c2638;
+      border-color: var(--accent);
     }
 
     .control-pill {
@@ -762,7 +772,7 @@
       <button id="recordBtn" class="btn-rec" title="Record (1-2-3-4 Count-In)">● Record</button>
       <button id="selectModeBtn" class="btn-select-mode" title="Toggle Drag-to-Select Region (or hold Shift + Drag)">✂️ Select</button>
       <button id="deleteSelBtn" class="btn-delete-sel" title="Delete Selected Audio Region (Delete / Backspace)" disabled>🗑 Delete Sel</button>
-      <div id="countInBadge" class="count-in-badge">COUNT-IN: 1</div>
+      <div id="countInBadge" class="count-in-badge">COUNT-IN: --</div>
       <div class="timecode" id="timecode">00:00.00</div>
     </div>
 
@@ -782,9 +792,9 @@
       <div class="control-pill">
         <span>Click Vol</span>
         <button type="button" id="clickVolMinus" class="vol-step-btn" title="Decrease Click Volume (-5%)">-</button>
-        <input type="range" id="clickVolRange" min="0" max="1.5" step="0.05" value="0.85" />
+        <input type="range" id="clickVolRange" min="0" max="1.5" step="0.05" value="0.65" />
         <button type="button" id="clickVolPlus" class="vol-step-btn" title="Increase Click Volume (+5%)">+</button>
-        <span id="clickVolVal">85%</span>
+        <span id="clickVolVal">65%</span>
       </div>
 
       <div class="control-pill">
@@ -890,7 +900,7 @@
       const DEFAULT_PIXELS_PER_SEC = 60;
       let pixelsPerSec = DEFAULT_PIXELS_PER_SEC;
       let masterVolume = 1.0;
-      let clickVolume = 0.85;
+      let clickVolume = 0.65;
       let tempoRate = 1.0;
       let keySemitones = 0;
 
@@ -977,6 +987,21 @@
       const masterVolPlus = document.getElementById("masterVolPlus");
       const masterVolVal = document.getElementById("masterVolVal");
       const toastEl = document.getElementById("toast");
+
+      /* Keep COUNT-IN badge permanently visible on the transport bar */
+      function setCountInBadgeState(mode, text) {
+        if (!countInBadge) return;
+        countInBadge.classList.remove("active", "live-beat");
+        if (mode === "countin") {
+          countInBadge.classList.add("active");
+          countInBadge.textContent = text;
+        } else if (mode === "beat") {
+          countInBadge.classList.add("live-beat");
+          countInBadge.textContent = text;
+        } else {
+          countInBadge.textContent = text || "COUNT-IN: --";
+        }
+      }
 
       function showToast(msg) {
         toastEl.textContent = msg;
@@ -1722,31 +1747,54 @@
         return inputNode;
       }
 
-      function triggerClickAtAudioTime(ctx, beatIndexInBar, whenAudioTime) {
+      /* Warm, low-harshness click & count-in tone routed ONLY through clickGain -> masterGain */
+      function createWarmClickSound(ctx, isDownbeat, startAt, peakGain = 0.22) {
         if (!ctx || !masterGain) return;
         if (!clickGain) {
           clickGain = ctx.createGain();
           clickGain.gain.value = clickVolume;
           clickGain.connect(masterGain);
         }
+
         const osc = ctx.createOscillator();
+        const lpFilter = ctx.createBiquadFilter();
         const gain = ctx.createGain();
-        const isDownbeat = beatIndexInBar % 4 === 0;
-        osc.type = isDownbeat ? "sine" : "triangle";
-        osc.frequency.value = isDownbeat ? 1320 : 880;
-        const startAt = Math.max(ctx.currentTime, whenAudioTime);
-        gain.gain.setValueAtTime(isDownbeat ? 0.34 : 0.22, startAt);
-        gain.gain.exponentialRampToValueAtTime(0.0008, startAt + 0.065);
-        osc.connect(gain);
+
+        /* Soft low-mid pitch (no shrill high-frequency piercing) */
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(isDownbeat ? 520 : 370, startAt);
+        osc.frequency.exponentialRampToValueAtTime(isDownbeat ? 280 : 210, startAt + 0.055);
+
+        lpFilter.type = "lowpass";
+        lpFilter.frequency.setValueAtTime(isDownbeat ? 1100 : 850, startAt);
+
+        const t = Math.max(ctx.currentTime, startAt);
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.linearRampToValueAtTime(isDownbeat ? peakGain : peakGain * 0.72, t + 0.006);
+        gain.gain.exponentialRampToValueAtTime(0.0005, t + 0.065);
+
+        osc.connect(lpFilter);
+        lpFilter.connect(gain);
         gain.connect(clickGain);
-        osc.start(startAt);
-        osc.stop(startAt + 0.07);
-        metronomeOscNodes.push(osc);
-        osc.onended = () => {
-          metronomeOscNodes = metronomeOscNodes.filter(n => n !== osc);
-          try { gain.disconnect(); } catch (_) {}
-          try { osc.disconnect(); } catch (_) {}
-        };
+
+        osc.start(t);
+        osc.stop(t + 0.07);
+        return { osc, gain, lpFilter };
+      }
+
+      function triggerClickAtAudioTime(ctx, beatIndexInBar, whenAudioTime) {
+        const beatInBar = (beatIndexInBar % 4) + 1;
+        setCountInBadgeState("beat", `BEAT: ${beatInBar}`);
+        const nodeObj = createWarmClickSound(ctx, beatIndexInBar % 4 === 0, whenAudioTime, 0.24);
+        if (nodeObj) {
+          metronomeOscNodes.push(nodeObj.osc);
+          nodeObj.osc.onended = () => {
+            metronomeOscNodes = metronomeOscNodes.filter(n => n !== nodeObj.osc);
+            try { nodeObj.gain.disconnect(); } catch (_) {}
+            try { nodeObj.lpFilter.disconnect(); } catch (_) {}
+            try { nodeObj.osc.disconnect(); } catch (_) {}
+          };
+        }
       }
 
       function stopMetronomeScheduler() {
@@ -1805,22 +1853,16 @@
         });
         activeSources = [];
         stopMetronomeScheduler();
+        if (!isCountingIn) {
+          setCountInBadgeState("idle", "COUNT-IN: --");
+        }
       }
 
       function playCountInBeep(ctx, beatNumber) {
-        if (!ctx || !masterGain) return;
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = "sine";
-        osc.frequency.value = beatNumber === 1 ? 1320 : 880;
-        const now = ctx.currentTime;
-        gain.gain.setValueAtTime(0.26, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
-        osc.connect(gain);
-        osc.connect(masterGain);
-        osc.start(now);
-        osc.stop(now + 0.08);
-        countInOscNodes.push(osc);
+        const nodeObj = createWarmClickSound(ctx, beatNumber === 1, ctx.currentTime, 0.22);
+        if (nodeObj) {
+          countInOscNodes.push(nodeObj.osc);
+        }
       }
 
       function cancelCountIn() {
@@ -1833,7 +1875,7 @@
           try { osc.disconnect(); } catch (_) {}
         });
         countInOscNodes = [];
-        countInBadge.classList.remove("active");
+        setCountInBadgeState("idle", "COUNT-IN: --");
         recordBtn.classList.remove("counting");
         recordBtn.textContent = "● Record";
       }
@@ -2069,14 +2111,13 @@
           isCountingIn = true;
           recordBtn.classList.add("counting");
           recordBtn.textContent = "⏳ Cancel (1-2-3-4)";
-          countInBadge.classList.add("active");
 
           const bpm = Math.max(40, Math.min(240, Number(bpmInput.value) || 120));
           const beatMs = (60 / bpm) * 1000;
 
           const showBeat = beatNum => {
             if (!isCountingIn) return;
-            countInBadge.textContent = `COUNT-IN: ${beatNum}`;
+            setCountInBadgeState("countin", `COUNT-IN: ${beatNum}`);
             playCountInBeep(ctx, beatNum);
           };
 
@@ -3314,6 +3355,7 @@
             scheduleMetronome(audioCtx, getCurrentPlayhead(), audioCtx.currentTime);
           } else {
             stopMetronomeScheduler();
+            setCountInBadgeState("idle", "COUNT-IN: --");
           }
         }
         scheduleAutoSave(300);
@@ -3378,6 +3420,7 @@
         }
         refreshAudioInputs(false);
         updateTimecodeDisplay(playheadSec);
+        setCountInBadgeState("idle", "COUNT-IN: --");
       })();
     })();
   </script>

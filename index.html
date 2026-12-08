@@ -305,7 +305,7 @@
 
     .track-row {
       display: grid;
-      grid-template-columns: 340px 1fr;
+      grid-template-columns: 350px 1fr;
       background: var(--panel);
       border: 1px solid var(--border);
       border-radius: 10px;
@@ -400,9 +400,56 @@
       color: #fff;
     }
 
+    .btn-fx.open,
     .btn-fx.has-fx {
       border-color: var(--accent);
       color: var(--accent);
+      background: #0c2638;
+    }
+
+    /* Inline Per-Track Mixing Controls (Low, Mid, High, Delay, Reverb, Ratio) */
+    .inline-mix-box {
+      background: #0d131d;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      font-size: 0.73rem;
+      color: var(--muted);
+    }
+
+    .inline-mix-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px 10px;
+    }
+
+    .inline-mix-item {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .inline-mix-item label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.7rem;
+    }
+
+    .inline-mix-item input[type="range"] {
+      width: 100%;
+      accent-color: var(--accent);
+      cursor: pointer;
+      margin: 0;
+    }
+
+    .inline-mix-footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding-top: 2px;
     }
 
     .track-io-row {
@@ -583,16 +630,12 @@
       border: 1px solid var(--border);
       border-radius: 12px;
       width: 100%;
-      max-width: 540px;
+      max-width: 360px;
       padding: 18px;
       display: flex;
       flex-direction: column;
       gap: 14px;
       box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6);
-    }
-
-    .modal-sm {
-      max-width: 360px;
     }
 
     .modal-header {
@@ -606,15 +649,6 @@
     .modal-header h2 {
       margin: 0;
       font-size: 1rem;
-    }
-
-    .preset-bar {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 6px;
-      font-size: 0.78rem;
-      color: var(--muted);
     }
 
     .export-format-grid {
@@ -638,60 +672,6 @@
       font-weight: 400;
       font-size: 0.74rem;
       color: var(--muted);
-    }
-
-    .fx-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 12px;
-    }
-
-    @media (max-width: 540px) {
-      .fx-grid {
-        grid-template-columns: 1fr;
-      }
-    }
-
-    .fx-card {
-      background: var(--panel-2);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 10px 12px;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-
-    .fx-card h3 {
-      margin: 0;
-      font-size: 0.85rem;
-      color: var(--accent);
-    }
-
-    .fx-row {
-      display: flex;
-      flex-direction: column;
-      gap: 3px;
-      font-size: 0.78rem;
-      color: var(--muted);
-    }
-
-    .fx-row span {
-      display: flex;
-      justify-content: space-between;
-    }
-
-    .fx-row input[type="range"] {
-      width: 100%;
-      accent-color: var(--accent);
-    }
-
-    .modal-footer {
-      display: flex;
-      justify-content: space-between;
-      gap: 8px;
-      border-top: 1px solid var(--border);
-      padding-top: 12px;
     }
 
     .status-toast {
@@ -832,7 +812,7 @@
   </footer>
 
   <div id="exportModalBackdrop" class="modal-backdrop" aria-hidden="true">
-    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="exportModalTitle">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="exportModalTitle">
       <div class="modal-header">
         <h2 id="exportModalTitle">Export Mix Format</h2>
         <button id="closeExportModalBtn">✕</button>
@@ -846,92 +826,6 @@
           <span>MP3</span>
           <small>Compressed (.mp3)</small>
         </button>
-      </div>
-    </div>
-  </div>
-
-  <div id="fxModalBackdrop" class="modal-backdrop" aria-hidden="true">
-    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="fxModalTitle">
-      <div class="modal-header">
-        <h2 id="fxModalTitle">FX(Mixing)</h2>
-        <button id="closeFxModalBtn">✕</button>
-      </div>
-
-      <div class="preset-bar">
-        <span>Quick Preset:</span>
-        <button type="button" class="btn-icon" data-preset="bass">Bass</button>
-        <button type="button" class="btn-icon" data-preset="drums">Drums</button>
-        <button type="button" class="btn-icon" data-preset="guitar">Guitar</button>
-        <button type="button" class="btn-icon" data-preset="keyboard">Keyboard</button>
-        <button type="button" class="btn-icon" data-preset="vocal">Vocal</button>
-        <button type="button" class="btn-icon" data-preset="other">Other / Instrumental</button>
-      </div>
-
-      <div class="fx-grid">
-        <div class="fx-card">
-          <h3>3-Band EQ</h3>
-          <div class="fx-row">
-            <span><label for="fxLow">Low (120Hz)</label><strong id="fxLowVal">0 dB</strong></span>
-            <input id="fxLow" type="range" min="-12" max="12" step="0.5" value="0" />
-          </div>
-          <div class="fx-row">
-            <span><label for="fxMid">Mid (1kHz)</label><strong id="fxMidVal">0 dB</strong></span>
-            <input id="fxMid" type="range" min="-12" max="12" step="0.5" value="0" />
-          </div>
-          <div class="fx-row">
-            <span><label for="fxHigh">High (6kHz)</label><strong id="fxHighVal">0 dB</strong></span>
-            <input id="fxHigh" type="range" min="-12" max="12" step="0.5" value="0" />
-          </div>
-        </div>
-
-        <div class="fx-card">
-          <h3>Reverb</h3>
-          <div class="fx-row">
-            <span><label for="fxReverbMix">Mix</label><strong id="fxReverbMixVal">0%</strong></span>
-            <input id="fxReverbMix" type="range" min="0" max="1" step="0.01" value="0" />
-          </div>
-          <div class="fx-row">
-            <span><label for="fxReverbDecay">Decay</label><strong id="fxReverbDecayVal">1.8s</strong></span>
-            <input id="fxReverbDecay" type="range" min="0.2" max="5" step="0.1" value="1.8" />
-          </div>
-        </div>
-
-        <div class="fx-card">
-          <h3>Delay</h3>
-          <div class="fx-row">
-            <span><label for="fxDelayTime">Time</label><strong id="fxDelayTimeVal">0.30s</strong></span>
-            <input id="fxDelayTime" type="range" min="0.05" max="1.2" step="0.01" value="0.3" />
-          </div>
-          <div class="fx-row">
-            <span><label for="fxDelayFb">Feedback</label><strong id="fxDelayFbVal">30%</strong></span>
-            <input id="fxDelayFb" type="range" min="0" max="0.85" step="0.01" value="0.3" />
-          </div>
-          <div class="fx-row">
-            <span><label for="fxDelayMix">Mix</label><strong id="fxDelayMixVal">0%</strong></span>
-            <input id="fxDelayMix" type="range" min="0" max="1" step="0.01" value="0" />
-          </div>
-        </div>
-
-        <div class="fx-card">
-          <h3>Compressor</h3>
-          <div class="fx-row">
-            <span><label for="fxCompThresh">Threshold</label><strong id="fxCompThreshVal">-18 dB</strong></span>
-            <input id="fxCompThresh" type="range" min="-60" max="0" step="1" value="-18" />
-          </div>
-          <div class="fx-row">
-            <span><label for="fxCompRatio">Ratio</label><strong id="fxCompRatioVal">4:1</strong></span>
-            <input id="fxCompRatio" type="range" min="1" max="20" step="0.5" value="4" />
-          </div>
-          <div class="fx-row">
-            <span><label for="fxCompMakeup">Gain</label><strong id="fxCompMakeupVal">0 dB</strong></span>
-            <input id="fxCompMakeup" type="range" min="-6" max="12" step="0.5" value="0" />
-          </div>
-        </div>
-      </div>
-
-      <div class="modal-footer">
-        <button id="resetFxBtn">Reset FX(Mixing)</button>
-        <button id="doneFxBtn" class="btn-primary">Done</button>
       </div>
     </div>
   </div>
@@ -967,9 +861,8 @@
       let draggingPlayhead = false;
       let resumeAfterScrub = false;
 
-      // Region Selection State (for Cut / Delete unwanted parts)
       let selectMode = false;
-      let selectionState = null; // { trackId, startSec, endSec }
+      let selectionState = null;
       let isSelectingRegion = false;
       let selectStartSec = 0;
       let selectTrackId = null;
@@ -984,7 +877,6 @@
       let activeRecStartSec = 0;
 
       let activeSources = [];
-      let activeFxModalTrackId = null;
 
       let autoSaveTimer = null;
       let isAutoSaving = false;
@@ -1026,26 +918,6 @@
       const masterVolVal = document.getElementById("masterVolVal");
       const toastEl = document.getElementById("toast");
 
-      const fxModalBackdrop = document.getElementById("fxModalBackdrop");
-      const fxModalTitle = document.getElementById("fxModalTitle");
-      const closeFxModalBtn = document.getElementById("closeFxModalBtn");
-      const doneFxBtn = document.getElementById("doneFxBtn");
-      const resetFxBtn = document.getElementById("resetFxBtn");
-
-      const fxControls = {
-        lowGain: { el: document.getElementById("fxLow"), valEl: document.getElementById("fxLowVal"), fmt: v => `${Number(v) > 0 ? "+" : ""}${Number(v).toFixed(1)} dB` },
-        midGain: { el: document.getElementById("fxMid"), valEl: document.getElementById("fxMidVal"), fmt: v => `${Number(v) > 0 ? "+" : ""}${Number(v).toFixed(1)} dB` },
-        highGain: { el: document.getElementById("fxHigh"), valEl: document.getElementById("fxHighVal"), fmt: v => `${Number(v) > 0 ? "+" : ""}${Number(v).toFixed(1)} dB` },
-        reverbMix: { el: document.getElementById("fxReverbMix"), valEl: document.getElementById("fxReverbMixVal"), fmt: v => `${Math.round(Number(v) * 100)}%` },
-        reverbDecay: { el: document.getElementById("fxReverbDecay"), valEl: document.getElementById("fxReverbDecayVal"), fmt: v => `${Number(v).toFixed(1)}s` },
-        delayTime: { el: document.getElementById("fxDelayTime"), valEl: document.getElementById("fxDelayTimeVal"), fmt: v => `${Number(v).toFixed(2)}s` },
-        delayFeedback: { el: document.getElementById("fxDelayFb"), valEl: document.getElementById("fxDelayFbVal"), fmt: v => `${Math.round(Number(v) * 100)}%` },
-        delayMix: { el: document.getElementById("fxDelayMix"), valEl: document.getElementById("fxDelayMixVal"), fmt: v => `${Math.round(Number(v) * 100)}%` },
-        compThreshold: { el: document.getElementById("fxCompThresh"), valEl: document.getElementById("fxCompThreshVal"), fmt: v => `${Number(v)} dB` },
-        compRatio: { el: document.getElementById("fxCompRatio"), valEl: document.getElementById("fxCompRatioVal"), fmt: v => `${Number(v)}:1` },
-        compMakeupDb: { el: document.getElementById("fxCompMakeup"), valEl: document.getElementById("fxCompMakeupVal"), fmt: v => `${Number(v) > 0 ? "+" : ""}${Number(v).toFixed(1)} dB` }
-      };
-
       function showToast(msg) {
         toastEl.textContent = msg;
         toastEl.classList.add("show");
@@ -1053,7 +925,6 @@
         showToast._t = setTimeout(() => toastEl.classList.remove("show"), 2600);
       }
 
-      /* Get end time of all clips on timeline (in timeline seconds) */
       function getMaxClipsEndSec() {
         let maxEnd = 0;
         tracks.forEach(t => {
@@ -1066,7 +937,6 @@
         return maxEnd;
       }
 
-      /* Selection & Delete Region Helpers */
       function clearSelection() {
         selectionState = null;
         if (deleteSelBtn) deleteSelBtn.disabled = true;
@@ -1182,7 +1052,6 @@
         }
       });
 
-      /* Auto-Scroll Helper */
       function syncTimelineScroll(currentSec, forceReset = false) {
         const timelines = tracksContainer.querySelectorAll(".track-timeline");
         if (!timelines.length) return;
@@ -1312,6 +1181,7 @@
             inputMode: t.inputMode || "default",
             volume: t.volume,
             pan: t.pan,
+            mixOpen: !!t.mixOpen,
             fx: { ...t.fx },
             clip: clipData
           };
@@ -1447,6 +1317,7 @@
             inputMode: item.inputMode === "usb_interface" ? "usb_interface" : "default",
             volume: typeof item.volume === "number" ? item.volume : 1.0,
             pan: typeof item.pan === "number" ? item.pan : 0,
+            mixOpen: !!item.mixOpen,
             clip: clipObj,
             undoStack: [],
             fx: { ...defaultFx(), ...(item.fx || {}) }
@@ -1485,109 +1356,13 @@
           lowGain: 0,
           midGain: 0,
           highGain: 0,
-          reverbMix: 0,
-          reverbDecay: 1.8,
+          delayMix: 0,
           delayTime: 0.3,
           delayFeedback: 0.3,
-          delayMix: 0,
-          compThreshold: -18,
-          compRatio: 4,
-          compMakeupDb: 0
+          reverbMix: 0,
+          reverbDecay: 1.8,
+          ratio: 1
         };
-      }
-
-      function applyInstrumentPreset(presetName) {
-        if (presetName === "bass") {
-          return {
-            lowGain: 3.0,
-            midGain: -2.0,
-            highGain: -2.5,
-            reverbMix: 0,
-            reverbDecay: 1.2,
-            delayTime: 0.25,
-            delayFeedback: 0.2,
-            delayMix: 0,
-            compThreshold: -16,
-            compRatio: 5,
-            compMakeupDb: 1.5
-          };
-        }
-        if (presetName === "drums") {
-          return {
-            lowGain: 2.5,
-            midGain: -1.5,
-            highGain: 2.5,
-            reverbMix: 0.08,
-            reverbDecay: 1.1,
-            delayTime: 0.2,
-            delayFeedback: 0.15,
-            delayMix: 0,
-            compThreshold: -14,
-            compRatio: 4.5,
-            compMakeupDb: 1.5
-          };
-        }
-        if (presetName === "guitar") {
-          return {
-            lowGain: -1.5,
-            midGain: 2.5,
-            highGain: 2.0,
-            reverbMix: 0.12,
-            reverbDecay: 1.6,
-            delayTime: 0.32,
-            delayFeedback: 0.25,
-            delayMix: 0.1,
-            compThreshold: -18,
-            compRatio: 3.5,
-            compMakeupDb: 1.0
-          };
-        }
-        if (presetName === "keyboard") {
-          return {
-            lowGain: -1.0,
-            midGain: 1.5,
-            highGain: 2.5,
-            reverbMix: 0.16,
-            reverbDecay: 2.0,
-            delayTime: 0.34,
-            delayFeedback: 0.24,
-            delayMix: 0.08,
-            compThreshold: -18,
-            compRatio: 3.5,
-            compMakeupDb: 1.0
-          };
-        }
-        if (presetName === "vocal") {
-          return {
-            lowGain: -3.0,
-            midGain: 2.0,
-            highGain: 3.0,
-            reverbMix: 0.18,
-            reverbDecay: 1.9,
-            delayTime: 0.28,
-            delayFeedback: 0.22,
-            delayMix: 0.12,
-            compThreshold: -18,
-            compRatio: 4,
-            compMakeupDb: 1.5
-          };
-        }
-        if (presetName === "other") {
-          return {
-            lowGain: 0.5,
-            midGain: 1.0,
-            highGain: 1.5,
-            reverbMix: 0.1,
-            reverbDecay: 1.5,
-            delayTime: 0.3,
-            delayFeedback: 0.2,
-            delayMix: 0.05,
-            compThreshold: -18,
-            compRatio: 3.5,
-            compMakeupDb: 1.0
-          };
-        }
-        return defaultFx();
       }
 
       function isFxActive(fx) {
@@ -1595,11 +1370,9 @@
           fx.lowGain !== 0 ||
           fx.midGain !== 0 ||
           fx.highGain !== 0 ||
-          fx.reverbMix > 0 ||
           fx.delayMix > 0 ||
-          fx.compMakeupDb !== 0 ||
-          fx.compRatio !== 4 ||
-          fx.compThreshold !== -18
+          fx.reverbMix > 0 ||
+          fx.ratio > 1
         );
       }
 
@@ -1645,6 +1418,7 @@
           inputMode: "default",
           volume: 1.0,
           pan: 0,
+          mixOpen: false,
           clip: null,
           undoStack: [],
           fx: defaultFx()
@@ -1733,7 +1507,6 @@
         const rateFactor = isRecording ? 1 : tempoRate;
         const rawSec = Math.max(0, anchorTimeSec + (ctx.currentTime - anchorCtxTime) * rateFactor);
 
-        // During normal playback (not recording), clamp at end of audio clips
         if (!isRecording) {
           const maxClipEnd = getMaxClipsEndSec();
           if (maxClipEnd > 0 && rawSec >= maxClipEnd) {
@@ -1790,23 +1563,24 @@
         highFilter.frequency.value = 6000;
         highFilter.gain.value = fx.highGain;
 
+        const ratioVal = Math.max(1, Number(fx.ratio) || 1);
         const compressor = ctx.createDynamicsCompressor();
-        compressor.threshold.value = fx.compThreshold;
-        compressor.ratio.value = fx.compRatio;
+        compressor.threshold.value = -18;
+        compressor.ratio.value = ratioVal;
         compressor.knee.value = 12;
         compressor.attack.value = 0.005;
         compressor.release.value = 0.15;
 
-        const makeupGain = ctx.createGain();
-        makeupGain.gain.value = Math.pow(10, fx.compMakeupDb / 20);
+        const compGain = ctx.createGain();
+        compGain.gain.value = ratioVal > 1 ? Math.min(2.0, 1 + (ratioVal - 1) * 0.06) : 1.0;
 
         inputNode.connect(lowFilter);
         lowFilter.connect(midFilter);
         midFilter.connect(highFilter);
         highFilter.connect(compressor);
-        compressor.connect(makeupGain);
+        compressor.connect(compGain);
 
-        const postEqNode = makeupGain;
+        const postEqNode = compGain;
 
         const dryGain = ctx.createGain();
         dryGain.gain.value = 1;
@@ -1815,7 +1589,7 @@
 
         if (fx.reverbMix > 0) {
           const convolver = ctx.createConvolver();
-          convolver.buffer = createImpulseBuffer(ctx, fx.reverbDecay);
+          convolver.buffer = createImpulseBuffer(ctx, fx.reverbDecay || 1.8);
           const revSend = ctx.createGain();
           revSend.gain.value = fx.reverbMix;
           postEqNode.connect(revSend);
@@ -1825,10 +1599,10 @@
 
         if (fx.delayMix > 0) {
           const delayNode = ctx.createDelay(2.0);
-          delayNode.delayTime.value = fx.delayTime;
+          delayNode.delayTime.value = fx.delayTime || 0.3;
 
           const feedbackGain = ctx.createGain();
-          feedbackGain.gain.value = Math.min(0.85, fx.delayFeedback);
+          feedbackGain.gain.value = Math.min(0.85, fx.delayFeedback || 0.3);
 
           const delayWetGain = ctx.createGain();
           delayWetGain.gain.value = fx.delayMix;
@@ -2714,68 +2488,79 @@
         e.target.value = "";
       });
 
-      function syncFxModalSliders(fx) {
-        Object.entries(fxControls).forEach(([key, cfg]) => {
-          const v = fx[key];
-          cfg.el.value = v;
-          cfg.valEl.textContent = cfg.fmt(v);
-        });
-      }
+      /* Single unified Inline Mixing Box per track: Low, Mid, High, Delay, Reverb, Ratio */
+      function buildInlineMixBox(track, fxBtn) {
+        const box = document.createElement("div");
+        box.className = "inline-mix-box";
 
-      function openFxModal(track) {
-        activeFxModalTrackId = track.id;
-        fxModalTitle.textContent = `FX(Mixing) — ${track.name}`;
-        syncFxModalSliders(track.fx);
-        fxModalBackdrop.classList.add("open");
-        fxModalBackdrop.setAttribute("aria-hidden", "false");
-      }
+        const grid = document.createElement("div");
+        grid.className = "inline-mix-grid";
 
-      function closeFxModal() {
-        fxModalBackdrop.classList.remove("open");
-        fxModalBackdrop.setAttribute("aria-hidden", "true");
-        activeFxModalTrackId = null;
-        renderTracks();
-        scheduleAutoSave(300, true);
-      }
+        const makeSlider = (labelText, propKey, min, max, step, fmtFn) => {
+          const wrap = document.createElement("div");
+          wrap.className = "inline-mix-item";
+          const lbl = document.createElement("label");
+          const valSpan = document.createElement("span");
+          valSpan.textContent = fmtFn(track.fx[propKey]);
+          lbl.innerHTML = `<span>${labelText}</span>`;
+          lbl.appendChild(valSpan);
 
-      document.querySelectorAll("[data-preset]").forEach(btn => {
-        btn.addEventListener("click", () => {
-          const trk = tracks.find(t => t.id === activeFxModalTrackId);
-          if (!trk) return;
-          const presetName = btn.dataset.preset;
-          trk.fx = applyInstrumentPreset(presetName);
-          syncFxModalSliders(trk.fx);
-          scheduleAutoSave(300, true);
-          const label = presetName === "other" ? "OTHER / INSTRUMENTAL" : presetName.toUpperCase();
-          showToast(`Applied ${label} preset to ${trk.name}.`);
-        });
-      });
-
-      Object.entries(fxControls).forEach(([key, cfg]) => {
-        cfg.el.addEventListener("input", () => {
-          cfg.valEl.textContent = cfg.fmt(cfg.el.value);
-          const trk = tracks.find(t => t.id === activeFxModalTrackId);
-          if (trk) {
-            trk.fx[key] = Number(cfg.el.value);
+          const inp = document.createElement("input");
+          inp.type = "range";
+          inp.min = String(min);
+          inp.max = String(max);
+          inp.step = String(step);
+          inp.value = String(track.fx[propKey]);
+          inp.addEventListener("input", () => {
+            track.fx[propKey] = Number(inp.value);
+            valSpan.textContent = fmtFn(track.fx[propKey]);
+            fxBtn.classList.toggle("has-fx", isFxActive(track.fx));
             scheduleAutoSave(450);
-          }
+          });
+
+          wrap.appendChild(lbl);
+          wrap.appendChild(inp);
+          return wrap;
+        };
+
+        grid.appendChild(makeSlider("Low", "lowGain", -12, 12, 0.5, v => `${v > 0 ? "+" : ""}${v.toFixed(1)}dB`));
+        grid.appendChild(makeSlider("Mid", "midGain", -12, 12, 0.5, v => `${v > 0 ? "+" : ""}${v.toFixed(1)}dB`));
+        grid.appendChild(makeSlider("High", "highGain", -12, 12, 0.5, v => `${v > 0 ? "+" : ""}${v.toFixed(1)}dB`));
+        grid.appendChild(makeSlider("Delay", "delayMix", 0, 1, 0.01, v => `${Math.round(v * 100)}%`));
+        grid.appendChild(makeSlider("Reverb", "reverbMix", 0, 1, 0.01, v => `${Math.round(v * 100)}%`));
+        grid.appendChild(makeSlider("Ratio", "ratio", 1, 10, 0.5, v => `${v.toFixed(1)}:1`));
+
+        const footer = document.createElement("div");
+        footer.className = "inline-mix-footer";
+
+        const resetBtn = document.createElement("button");
+        resetBtn.type = "button";
+        resetBtn.className = "btn-icon";
+        resetBtn.textContent = "Reset";
+        resetBtn.addEventListener("click", () => {
+          track.fx = defaultFx();
+          renderTracks();
+          scheduleAutoSave(300, true);
+          showToast(`${track.name} mix reset`);
         });
-      });
 
-      closeFxModalBtn.addEventListener("click", closeFxModal);
-      doneFxBtn.addEventListener("click", closeFxModal);
-      fxModalBackdrop.addEventListener("click", e => {
-        if (e.target === fxModalBackdrop) closeFxModal();
-      });
+        const hideBtn = document.createElement("button");
+        hideBtn.type = "button";
+        hideBtn.className = "btn-icon";
+        hideBtn.textContent = "Hide";
+        hideBtn.addEventListener("click", () => {
+          track.mixOpen = false;
+          renderTracks();
+          scheduleAutoSave(300);
+        });
 
-      resetFxBtn.addEventListener("click", () => {
-        const trk = tracks.find(t => t.id === activeFxModalTrackId);
-        if (!trk) return;
-        trk.fx = defaultFx();
-        syncFxModalSliders(trk.fx);
-        scheduleAutoSave(300, true);
-        showToast(`Reset FX(Mixing) on ${trk.name}.`);
-      });
+        footer.appendChild(resetBtn);
+        footer.appendChild(hideBtn);
+
+        box.appendChild(grid);
+        box.appendChild(footer);
+        return box;
+      }
 
       function renderTracks() {
         tracksContainer.innerHTML = "";
@@ -2873,10 +2658,14 @@
           });
 
           const fxBtn = document.createElement("button");
-          fxBtn.className = `btn-icon btn-fx ${isFxActive(track.fx) ? "has-fx" : ""}`;
-          fxBtn.textContent = "FX(Mixing)";
-          fxBtn.title = "Track Effects & Mixing";
-          fxBtn.addEventListener("click", () => openFxModal(track));
+          fxBtn.className = `btn-icon btn-fx ${track.mixOpen ? "open" : ""} ${isFxActive(track.fx) ? "has-fx" : ""}`;
+          fxBtn.textContent = track.mixOpen ? "Mix ▾" : "Mix ▸";
+          fxBtn.title = "Toggle Track Mixing Controls";
+          fxBtn.addEventListener("click", () => {
+            track.mixOpen = !track.mixOpen;
+            renderTracks();
+            scheduleAutoSave(300);
+          });
 
           const loadBtn = document.createElement("button");
           loadBtn.className = "btn-icon";
@@ -2984,6 +2773,10 @@
           controls.appendChild(btns);
           controls.appendChild(ioRow);
           controls.appendChild(sliders);
+
+          if (track.mixOpen) {
+            controls.appendChild(buildInlineMixBox(track, fxBtn));
+          }
 
           const timeline = document.createElement("div");
           timeline.className = "track-timeline";

@@ -258,18 +258,6 @@
       border-color: var(--warn);
     }
 
-    .count-in-badge.rec-beat {
-      color: #fecaca;
-      background: #7f1d1d;
-      border-color: var(--danger);
-    }
-
-    .count-in-badge.live-beat {
-      color: #bae6fd;
-      background: #0c2638;
-      border-color: var(--accent);
-    }
-
     .control-pill {
       display: inline-flex;
       align-items: center;
@@ -790,7 +778,7 @@
       </label>
 
       <label class="control-pill">
-        <input type="checkbox" id="metronomeToggle" checked />
+        <input type="checkbox" id="metronomeToggle" />
         <span>Click</span>
         <input type="number" id="bpmInput" min="40" max="240" value="120" />
         <span>BPM</span>
@@ -891,7 +879,6 @@
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       let audioCtx = null;
       let masterGain = null;
-      let clickGain = null;
       let countInGain = null;
 
       let tracks = [];
@@ -900,7 +887,6 @@
       const MAX_TRACK_LINE_SEC = 86400;
       let pixelsPerSec = DEFAULT_PIXELS_PER_SEC;
       let masterVolume = 1.0;
-      let clickVolume = 0.65;
       let countInVolume = 0.55;
       let tempoRate = 1.0;
       let keySemitones = 0;
@@ -912,11 +898,6 @@
       let anchorTimeSec = 0;
       let anchorCtxTime = 0;
       let rafId = null;
-
-      let metroLookaheadTimerId = null;
-      let nextBeatAudioTime = 0;
-      let nextBeatIndex = 0;
-      let metronomeOscNodes = [];
 
       let countInTimers = [];
       let countInOscNodes = [];
@@ -993,6 +974,7 @@
       const toastEl = document.getElementById("toast");
 
       countInToggle.checked = true;
+      metronomeToggle.checked = false;
 
       function appendRecordingSampleBlock(srcChannels, numCh, blockLen) {
         if (blockLen <= 0) return;
@@ -1025,8 +1007,6 @@
         activeRecSampleCount += blockLen;
       }
 
-      // Single-track MixPad-style all-in-one layer merge:
-      // Combines existing music/vocal/harmony audio on the track with newly recorded audio
       function mergeRecordingOntoTrack(ctx, track, recBuffer, startSec) {
         const sampleRate = ctx.sampleRate;
         const numCh = Math.max(1, recBuffer.numberOfChannels);
@@ -1066,7 +1046,6 @@
           const recSrc = recBuffer.getChannelData(Math.min(ch, recBuffer.numberOfChannels - 1));
           const recCopyLen = Math.min(recSrc.length, totalLen - recStartSample);
           for (let i = 0; i < recCopyLen; i++) {
-            // Mix/layer new vocal/harmony/music onto existing single track cleanly without clipping
             const mixed = dst[recStartSample + i] + recSrc[i];
             dst[recStartSample + i] = Math.max(-1, Math.min(1, mixed));
           }
@@ -1079,36 +1058,15 @@
         };
       }
 
+      // Only show count-in during initial 1-2-3-4 count-in; never count afterwards
       function setCountInBadgeState(mode, text) {
         if (!countInBadge) return;
         countInBadge.classList.remove("active", "rec-beat", "live-beat");
         if (mode === "countin") {
           countInBadge.classList.add("active");
           countInBadge.textContent = text;
-        } else if (mode === "rec-beat") {
-          countInBadge.classList.add("rec-beat");
-          countInBadge.textContent = text;
-        } else if (mode === "beat") {
-          countInBadge.classList.add("live-beat");
-          countInBadge.textContent = text;
         } else {
-          countInBadge.textContent = text || "COUNT-IN: --";
-        }
-      }
-
-      function updateLiveCountingDisplay(sec) {
-        if (!isPlaying || isCountingIn) return;
-        const bpm = Math.max(40, Math.min(240, Number(bpmInput.value) || 120));
-        const effectiveBpm = bpm * (isRecording ? 1 : tempoRate);
-        const secPerBeat = 60 / effectiveBpm;
-        const beatIndex = Math.floor(Math.max(0, sec) / secPerBeat);
-        const beatInBar = (beatIndex % 4) + 1;
-        const barNumber = Math.floor(beatIndex / 4) + 1;
-
-        if (isRecording) {
-          setCountInBadgeState("rec-beat", `COUNT: ${beatInBar} (B${barNumber})`);
-        } else if (metronomeToggle && metronomeToggle.checked) {
-          setCountInBadgeState("beat", `BEAT: ${beatInBar}`);
+          countInBadge.textContent = "COUNT-IN: --";
         }
       }
 
@@ -1415,8 +1373,8 @@
           savedAt: new Date().toISOString(),
           settings: {
             bpm: Number(bpmInput.value) || 120,
-            clickEnabled: !!metronomeToggle.checked,
-            clickVolume,
+            clickEnabled: false,
+            clickVolume: 0,
             countInEnabled: true,
             countInVolume,
             tempoRate,
@@ -1481,8 +1439,7 @@
 
         if (data.settings) {
           if (typeof data.settings.bpm === "number") bpmInput.value = data.settings.bpm;
-          if (typeof data.settings.clickEnabled === "boolean") metronomeToggle.checked = data.settings.clickEnabled;
-          if (typeof data.settings.clickVolume === "number") clickVolume = data.settings.clickVolume;
+          metronomeToggle.checked = false;
           countInToggle.checked = true;
           if (typeof data.settings.countInVolume === "number") countInVolume = data.settings.countInVolume;
           if (typeof data.settings.tempoRate === "number") {
@@ -1612,10 +1569,6 @@
           masterGain = audioCtx.createGain();
           masterGain.gain.value = masterVolume;
           masterGain.connect(audioCtx.destination);
-
-          clickGain = audioCtx.createGain();
-          clickGain.gain.value = clickVolume;
-          clickGain.connect(masterGain);
 
           countInGain = audioCtx.createGain();
           countInGain.gain.value = countInVolume;
@@ -1854,7 +1807,8 @@
         return inputNode;
       }
 
-      function createOriginalClickTone(ctx, targetBus, isDownbeat, startAt, peakGain = 0.34) {
+      // Only used for the initial 1-2-3-4 count-in before recording begins
+      function createCountInTone(ctx, targetBus, isDownbeat, startAt, peakGain = 0.34) {
         if (!ctx || !targetBus) return;
         try {
           const osc = ctx.createOscillator();
@@ -1874,74 +1828,6 @@
         }
       }
 
-      function triggerClickAtAudioTime(ctx, beatIndexInBar, whenAudioTime) {
-        if (!clickGain) {
-          clickGain = ctx.createGain();
-          clickGain.gain.value = clickVolume;
-          clickGain.connect(masterGain);
-        }
-        const nodeObj = createOriginalClickTone(ctx, clickGain, beatIndexInBar % 4 === 0, whenAudioTime, 0.34);
-        if (nodeObj) {
-          metronomeOscNodes.push(nodeObj.osc);
-          nodeObj.osc.onended = () => {
-            metronomeOscNodes = metronomeOscNodes.filter(n => n !== nodeObj.osc);
-            try { nodeObj.gain.disconnect(); } catch (_) {}
-            try { nodeObj.osc.disconnect(); } catch (_) {}
-          };
-        }
-      }
-
-      function stopMetronomeScheduler() {
-        if (metroLookaheadTimerId) {
-          clearInterval(metroLookaheadTimerId);
-          metroLookaheadTimerId = null;
-        }
-        metronomeOscNodes.forEach(osc => {
-          try { osc.stop(); } catch (_) {}
-          try { osc.disconnect(); } catch (_) {}
-        });
-        metronomeOscNodes = [];
-      }
-
-      function scheduleMetronome(ctx, startSec = 0, exactStartAudioTime = null) {
-        stopMetronomeScheduler();
-        if (isRecording) return;
-        const shouldSoundClick = !!(metronomeToggle && metronomeToggle.checked);
-        if (!shouldSoundClick) return;
-
-        const bpm = Math.max(40, Math.min(240, Number(bpmInput.value) || 120));
-        const effectiveBpm = bpm * tempoRate;
-        const secondsPerBeat = 60 / effectiveBpm;
-        const baseAudioTime = exactStartAudioTime !== null ? exactStartAudioTime : ctx.currentTime;
-
-        const rawBeatPos = Math.max(0, startSec) / (60 / bpm);
-        nextBeatIndex = Math.floor(rawBeatPos);
-        const fracBeat = rawBeatPos - nextBeatIndex;
-        const firstBeatOffsetSec = fracBeat > 0.0001 ? (1 - fracBeat) * secondsPerBeat : 0;
-        if (fracBeat > 0.0001) {
-          nextBeatIndex += 1;
-        }
-        nextBeatAudioTime = baseAudioTime + firstBeatOffsetSec;
-
-        const lookaheadSec = 0.14;
-        const pumpScheduler = () => {
-          if (!isPlaying || isRecording) return;
-          if (ctx.state === "suspended") {
-            ctx.resume().catch(() => {});
-          }
-          while (nextBeatAudioTime < ctx.currentTime + lookaheadSec) {
-            if (metronomeToggle && metronomeToggle.checked) {
-              triggerClickAtAudioTime(ctx, nextBeatIndex, nextBeatAudioTime);
-            }
-            nextBeatAudioTime += secondsPerBeat;
-            nextBeatIndex += 1;
-          }
-        };
-
-        pumpScheduler();
-        metroLookaheadTimerId = setInterval(pumpScheduler, 25);
-      }
-
       function stopAllPlaybackNodes() {
         cancelAnimationFrame(rafId);
         rafId = null;
@@ -1950,20 +1836,19 @@
           try { src.disconnect(); } catch (_) {}
         });
         activeSources = [];
-        stopMetronomeScheduler();
         if (!isCountingIn) {
           setCountInBadgeState("idle", "COUNT-IN: --");
         }
       }
 
       function playCountInBeep(ctx, beatNumber) {
-        if (!ctx || !masterGain) return;
+        if (!ctx || !masterGain || !isCountingIn) return;
         if (!countInGain) {
           countInGain = ctx.createGain();
           countInGain.gain.value = countInVolume;
           countInGain.connect(masterGain);
         }
-        const nodeObj = createOriginalClickTone(ctx, countInGain, beatNumber === 1, ctx.currentTime, 0.34);
+        const nodeObj = createCountInTone(ctx, countInGain, beatNumber === 1, ctx.currentTime, 0.34);
         if (nodeObj) {
           countInOscNodes.push(nodeObj.osc);
         }
@@ -2017,8 +1902,8 @@
         anchorCtxTime = startAudioTime;
         isPlaying = true;
         playBtn.textContent = "⏸ Pause";
+        setCountInBadgeState("idle", "COUNT-IN: --");
         updateTimecodeDisplay(playheadSec);
-        updateLiveCountingDisplay(playheadSec);
         drawAllWaveforms();
 
         const combinedRate = tempoRate * getSemitoneRate();
@@ -2061,7 +1946,6 @@
           activeSources.push(src);
         });
 
-        scheduleMetronome(ctx, playheadSec, startAudioTime);
         startAnimationLoop();
       }
 
@@ -2291,12 +2175,10 @@
         recordBtn.classList.remove("counting");
         recordBtn.classList.add("recording");
         recordBtn.textContent = "⏹ Stop Rec";
-        updateLiveCountingDisplay(playheadSec);
+        setCountInBadgeState("idle", "COUNT-IN: --");
 
         const combinedRate = tempoRate * getSemitoneRate();
 
-        // Play existing music/vocal/harmony clips on tracks (including the armed single track)
-        // so you can sing or add harmonies right along with it
         tracks.forEach(track => {
           if (!track.clip || !track.clip.buffer || !isTrackAudible(track)) return;
           const clipStart = track.clip.offsetSec || 0;
@@ -2545,7 +2427,6 @@
         }
       }
 
-      // Import/layer audio file onto track (merges onto existing single track if audio already exists)
       async function importAudioFile(track, file) {
         if (!file) return;
         const ctx = ensureAudioContext();
@@ -3511,7 +3392,6 @@
           if (!lastDrawUiTime || (nowMs - lastDrawUiTime) >= minIntervalMs) {
             lastDrawUiTime = nowMs;
             updateTimecodeDisplay(cur);
-            updateLiveCountingDisplay(cur);
             drawAllWaveforms();
             syncTimelineScroll(cur);
           }
@@ -3558,20 +3438,10 @@
       });
 
       metronomeToggle.addEventListener("change", () => {
-        if (isPlaying && audioCtx) {
-          if (metronomeToggle.checked) {
-            scheduleMetronome(audioCtx, getCurrentPlayhead(), audioCtx.currentTime);
-          } else if (!isRecording) {
-            stopMetronomeScheduler();
-            setCountInBadgeState("idle", "COUNT-IN: --");
-          }
-        }
+        metronomeToggle.checked = false;
         scheduleAutoSave(300);
       });
       bpmInput.addEventListener("change", () => {
-        if (isPlaying && audioCtx && (metronomeToggle.checked || isRecording)) {
-          scheduleMetronome(audioCtx, getCurrentPlayhead(), audioCtx.currentTime);
-        }
         scheduleAutoSave(300);
       });
 
@@ -3626,6 +3496,7 @@
           createTrack("Track 2", true);
         }
         countInToggle.checked = true;
+        metronomeToggle.checked = false;
         updateTimecodeDisplay(playheadSec);
         setCountInBadgeState("idle", "COUNT-IN: --");
       })();

@@ -797,14 +797,6 @@
       </label>
 
       <div class="control-pill">
-        <span>Click Vol</span>
-        <button type="button" id="clickVolMinus" class="vol-step-btn" title="Decrease Click Volume (-5%)">-</button>
-        <input type="range" id="clickVolRange" min="0" max="1.5" step="0.05" value="0.65" />
-        <button type="button" id="clickVolPlus" class="vol-step-btn" title="Increase Click Volume (+5%)">+</button>
-        <span id="clickVolVal">65%</span>
-      </div>
-
-      <div class="control-pill">
         <span>Tempo</span>
         <button type="button" id="tempoMinus" class="vol-step-btn" title="Decrease Tempo (-1%)">-</button>
         <input type="range" id="tempoRange" min="0.7" max="1.3" step="0.01" value="1" />
@@ -930,8 +922,6 @@
       let countInOscNodes = [];
       let pendingCountInStream = null;
       let pendingCountInArmedTracks = null;
-      let pendingCountInCaptureCtx = null;
-      let pendingCountInDest = null;
 
       let draggingPlayhead = false;
       let resumeAfterScrub = false;
@@ -986,10 +976,6 @@
       const countInToggle = document.getElementById("countInToggle");
       const metronomeToggle = document.getElementById("metronomeToggle");
       const bpmInput = document.getElementById("bpmInput");
-      const clickVolRange = document.getElementById("clickVolRange");
-      const clickVolMinus = document.getElementById("clickVolMinus");
-      const clickVolPlus = document.getElementById("clickVolPlus");
-      const clickVolVal = document.getElementById("clickVolVal");
       const tempoRange = document.getElementById("tempoRange");
       const tempoMinus = document.getElementById("tempoMinus");
       const tempoPlus = document.getElementById("tempoPlus");
@@ -1048,17 +1034,6 @@
         masterVolVal.textContent = `${Math.round(clamped * 100)}%`;
         if (masterGain) {
           masterGain.gain.value = clamped;
-        }
-        scheduleAutoSave(450);
-      }
-
-      function setClickVolumeValue(newVal) {
-        const clamped = Math.max(0, Math.min(1.5, Number(newVal.toFixed(2))));
-        clickVolume = clamped;
-        clickVolRange.value = String(clamped);
-        clickVolVal.textContent = `${Math.round(clamped * 100)}%`;
-        if (clickGain) {
-          clickGain.gain.value = clamped;
         }
         scheduleAutoSave(450);
       }
@@ -1415,7 +1390,7 @@
         if (data.settings) {
           if (typeof data.settings.bpm === "number") bpmInput.value = data.settings.bpm;
           if (typeof data.settings.clickEnabled === "boolean") metronomeToggle.checked = data.settings.clickEnabled;
-          if (typeof data.settings.clickVolume === "number") setClickVolumeValue(data.settings.clickVolume);
+          if (typeof data.settings.clickVolume === "number") clickVolume = data.settings.clickVolume;
           if (typeof data.settings.countInEnabled === "boolean") countInToggle.checked = data.settings.countInEnabled;
           if (typeof data.settings.countInVolume === "number") countInVolume = data.settings.countInVolume;
           if (typeof data.settings.tempoRate === "number") {
@@ -1555,9 +1530,21 @@
           countInGain.connect(masterGain);
         }
         if (audioCtx.state === "suspended") {
-          audioCtx.resume();
+          audioCtx.resume().catch(() => {});
         }
         return audioCtx;
+      }
+
+      async function ensureResumedContext(ctx) {
+        if (!ctx) return;
+        if (ctx.state === "suspended") {
+          try {
+            await Promise.race([
+              ctx.resume(),
+              new Promise(resolve => setTimeout(resolve, 400))
+            ]);
+          } catch (_) {}
+        }
       }
 
       async function refreshAudioInputs(requestPermission = false) {
@@ -1784,26 +1771,24 @@
         return inputNode;
       }
 
-      function createOriginalClickTone(ctx, targetBus, isDownbeat, startAt, peakGain = 0.34, extraSink = null) {
+      function createOriginalClickTone(ctx, targetBus, isDownbeat, startAt, peakGain = 0.34) {
         if (!ctx || !targetBus) return;
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = isDownbeat ? "sine" : "triangle";
-        osc.frequency.value = isDownbeat ? 1320 : 880;
-        const t = Math.max(ctx.currentTime, startAt);
-        gain.gain.setValueAtTime(isDownbeat ? peakGain : peakGain * 0.65, t);
-        gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.065);
-        osc.connect(gain);
-        gain.connect(targetBus);
-        if (extraSink) {
-          const recTap = ctx.createGain();
-          recTap.gain.value = 0.55;
-          osc.connect(recTap);
-          recTap.connect(extraSink);
+        try {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = isDownbeat ? "sine" : "triangle";
+          osc.frequency.value = isDownbeat ? 1320 : 880;
+          const t = Math.max(ctx.currentTime, startAt);
+          gain.gain.setValueAtTime(isDownbeat ? peakGain : peakGain * 0.65, t);
+          gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.065);
+          osc.connect(gain);
+          gain.connect(targetBus);
+          osc.start(t);
+          osc.stop(t + 0.07);
+          return { osc, gain };
+        } catch (_) {
+          return null;
         }
-        osc.start(t);
-        osc.stop(t + 0.07);
-        return { osc, gain };
       }
 
       function triggerClickAtAudioTime(ctx, beatIndexInBar, whenAudioTime) {
@@ -1888,13 +1873,14 @@
         }
       }
 
-      function playCountInBeep(ctx, beatNumber, extraSink = null) {
+      function playCountInBeep(ctx, beatNumber) {
+        if (!ctx || !masterGain) return;
         if (!countInGain) {
           countInGain = ctx.createGain();
           countInGain.gain.value = countInVolume;
           countInGain.connect(masterGain);
         }
-        const nodeObj = createOriginalClickTone(ctx, countInGain, beatNumber === 1, ctx.currentTime, 0.34, extraSink);
+        const nodeObj = createOriginalClickTone(ctx, countInGain, beatNumber === 1, ctx.currentTime, 0.34);
         if (nodeObj) {
           countInOscNodes.push(nodeObj.osc);
         }
@@ -1914,12 +1900,7 @@
           pendingCountInStream.getTracks().forEach(t => t.stop());
           pendingCountInStream = null;
         }
-        if (pendingCountInCaptureCtx && typeof pendingCountInCaptureCtx.close === "function") {
-          pendingCountInCaptureCtx.close().catch(() => {});
-          pendingCountInCaptureCtx = null;
-        }
         pendingCountInArmedTracks = null;
-        pendingCountInDest = null;
         setCountInBadgeState("idle", "COUNT-IN: --");
         recordBtn.classList.remove("counting");
         recordBtn.textContent = "● Record";
@@ -2093,8 +2074,6 @@
         const useRaw = track.rawInput !== undefined ? !!track.rawInput : true;
         const baseAudio = {
           channelCount: { ideal: 2 },
-          sampleRate: { ideal: 48000 },
-          latency: { ideal: 0 },
           echoCancellation: !useRaw,
           noiseSuppression: !useRaw,
           autoGainControl: !useRaw
@@ -2106,7 +2085,7 @@
             /usb|interface|codec|line|scarlett|focusrite|behringer|steinberg|yamaha|presonus|audient|motu|roland|zoom/i.test(d.label || "")
           );
           if (usbDev && usbDev.deviceId) {
-            baseAudio.deviceId = { exact: usbDev.deviceId };
+            baseAudio.deviceId = { ideal: usbDev.deviceId };
           }
         }
 
@@ -2137,6 +2116,7 @@
 
         const primaryArmed = armedTracks[0];
         const ctx = ensureAudioContext();
+        await ensureResumedContext(ctx);
 
         let stream;
         try {
@@ -2155,80 +2135,24 @@
 
         if (countInToggle && countInToggle.checked) {
           isCountingIn = true;
+          pendingCountInStream = stream;
+          pendingCountInArmedTracks = armedTracks;
           recordBtn.classList.add("counting");
           recordBtn.textContent = "⏳ Cancel (1-2-3-4)";
 
           const bpm = Math.max(40, Math.min(240, Number(bpmInput.value) || 120));
-          const beatMs = ((60 / bpm) * 1000) / Math.max(0.1, tempoRate);
+          const beatMs = Math.max(150, ((60 / bpm) * 1000) / Math.max(0.1, tempoRate));
 
-          const preCaptureCtx = new AudioCtx({ sampleRate: ctx.sampleRate || 48000, latencyHint: "interactive" });
-          if (preCaptureCtx.state === "suspended") {
-            preCaptureCtx.resume().catch(() => {});
-          }
-          const micSource = preCaptureCtx.createMediaStreamSource(stream);
-          const numRecCh = Math.min(2, micSource.channelCount || 2);
-          const processor = preCaptureCtx.createScriptProcessor(2048, numRecCh, numRecCh);
-          const recMixBus = preCaptureCtx.createGain();
-          recMixBus.gain.value = 1.0;
-          const silentSink = preCaptureCtx.createGain();
-          silentSink.gain.value = 0;
-
-          activeRecTrackIds = armedTracks.map(t => t.id);
-          activeRecStartSec = getCurrentPlayhead();
-          activeRecChunks = [];
-          activeRecEnvelope = [];
-
-          processor.onaudioprocess = evt => {
-            if (!isCountingIn && !isRecording) return;
-            const channels = [];
-            let maxAbs = 0;
-            let clipped = false;
-
-            for (let ch = 0; ch < numRecCh; ch++) {
-              const rawCh = evt.inputBuffer.getChannelData(ch);
-              const copy = new Float32Array(rawCh.length);
-              for (let i = 0; i < rawCh.length; i++) {
-                const v = rawCh[i];
-                copy[i] = v;
-                const abs = Math.abs(v);
-                if (abs > maxAbs) maxAbs = abs;
-                if (abs >= 0.99) clipped = true;
-              }
-              channels.push(copy);
-            }
-
-            activeRecChunks.push(channels);
-            activeRecEnvelope.push({
-              sec: getCurrentPlayhead(),
-              level: Math.min(1, maxAbs),
-              clipped
-            });
-
-            const pct = Math.min(100, maxAbs * 115);
-            activeRecTrackIds.forEach(id => setTrackMeter(id, pct, clipped));
-          };
-
-          micSource.connect(recMixBus);
-          micSource.connect(processor);
-          recMixBus.connect(processor);
-          processor.connect(silentSink);
-          silentSink.connect(preCaptureCtx.destination);
-
-          pendingCountInStream = stream;
-          pendingCountInArmedTracks = armedTracks;
-          pendingCountInCaptureCtx = preCaptureCtx;
-          pendingCountInDest = recMixBus;
-
-          const showBeat = beatNum => {
+          const runBeat = beatNum => {
             if (!isCountingIn) return;
             setCountInBadgeState("countin", `COUNT-IN: ${beatNum}`);
-            playCountInBeep(ctx, beatNum, recMixBus);
+            playCountInBeep(ctx, beatNum);
           };
 
-          showBeat(1);
-          countInTimers.push(setTimeout(() => showBeat(2), beatMs));
-          countInTimers.push(setTimeout(() => showBeat(3), beatMs * 2));
-          countInTimers.push(setTimeout(() => showBeat(4), beatMs * 3));
+          runBeat(1);
+          countInTimers.push(setTimeout(() => runBeat(2), beatMs));
+          countInTimers.push(setTimeout(() => runBeat(3), beatMs * 2));
+          countInTimers.push(setTimeout(() => runBeat(4), beatMs * 3));
           countInTimers.push(
             setTimeout(() => {
               if (!isCountingIn) return;
@@ -2244,12 +2168,7 @@
               recordBtn.classList.remove("counting");
               recordBtn.textContent = "● Record";
 
-              beginLiveCapture(ctx, stream, armedTracks, {
-                existingCaptureCtx: preCaptureCtx,
-                existingMicSource: micSource,
-                existingProcessor: processor,
-                keepExistingChunks: true
-              });
+              beginLiveCapture(ctx, stream, armedTracks);
             }, beatMs * 4)
           );
           return;
@@ -2258,19 +2177,14 @@
         beginLiveCapture(ctx, stream, armedTracks);
       }
 
-      /* Capture pipeline supporting initial count-in audio inclusion across any armed track */
-      function beginLiveCapture(ctx, stream, armedTracks, reused = null) {
+      function beginLiveCapture(ctx, stream, armedTracks) {
         activeRecStream = stream;
         activeRecTrackIds = armedTracks.map(t => t.id);
-        if (!reused || !reused.keepExistingChunks) {
-          activeRecStartSec = getCurrentPlayhead();
-          activeRecChunks = [];
-          activeRecEnvelope = [];
-        }
+        activeRecStartSec = getCurrentPlayhead();
+        activeRecChunks = [];
+        activeRecEnvelope = [];
         pendingCountInStream = null;
         pendingCountInArmedTracks = null;
-        pendingCountInCaptureCtx = null;
-        pendingCountInDest = null;
         clearSelection();
 
         stopAllPlaybackNodes();
@@ -2316,18 +2230,14 @@
           activeSources.push(src);
         });
 
-        if (reused && reused.existingCaptureCtx && reused.existingProcessor && reused.existingMicSource) {
-          activeRecSource = reused.existingMicSource;
-          activeRecProcessor = reused.existingProcessor;
-          activeRecMeterNode = reused.existingCaptureCtx;
-        } else {
-          const captureCtx = new AudioCtx({ sampleRate: ctx.sampleRate || 48000, latencyHint: "interactive" });
+        try {
+          const captureCtx = new AudioCtx({ latencyHint: "interactive" });
           if (captureCtx.state === "suspended") {
             captureCtx.resume().catch(() => {});
           }
 
           const micSource = captureCtx.createMediaStreamSource(stream);
-          const numRecCh = Math.min(2, micSource.channelCount || 2);
+          const numRecCh = Math.min(2, Math.max(1, micSource.channelCount || 2));
 
           const processor = captureCtx.createScriptProcessor(2048, numRecCh, numRecCh);
           const silentSink = captureCtx.createGain();
@@ -2370,6 +2280,8 @@
           activeRecSource = micSource;
           activeRecProcessor = processor;
           activeRecMeterNode = captureCtx;
+        } catch (err) {
+          showToast("Recording started (meter fallback active).");
         }
 
         startAnimationLoop();
@@ -3508,10 +3420,6 @@
         }
         scheduleAutoSave(300);
       });
-
-      clickVolRange.addEventListener("input", () => setClickVolumeValue(Number(clickVolRange.value)));
-      clickVolMinus.addEventListener("click", () => setClickVolumeValue(clickVolume - 0.05));
-      clickVolPlus.addEventListener("click", () => setClickVolumeValue(clickVolume + 0.05));
 
       tempoRange.addEventListener("input", () => {
         setTempoValue(Number(tempoRange.value));

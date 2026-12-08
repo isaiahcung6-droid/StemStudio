@@ -862,7 +862,9 @@
         <button type="button" class="btn-icon" data-preset="bass">Bass</button>
         <button type="button" class="btn-icon" data-preset="drums">Drums</button>
         <button type="button" class="btn-icon" data-preset="guitar">Guitar</button>
+        <button type="button" class="btn-icon" data-preset="keyboard">Keyboard</button>
         <button type="button" class="btn-icon" data-preset="vocal">Vocal</button>
+        <button type="button" class="btn-icon" data-preset="other">Other / Instrumental</button>
       </div>
 
       <div class="fx-grid">
@@ -959,7 +961,6 @@
       let anchorCtxTime = 0;
       let rafId = null;
       let metronomeTimerId = null;
-      let nextClickTime = 0;
       let countInTimers = [];
       let countInOscNodes = [];
 
@@ -1052,6 +1053,19 @@
         showToast._t = setTimeout(() => toastEl.classList.remove("show"), 2600);
       }
 
+      /* Get end time of all clips on timeline (in timeline seconds) */
+      function getMaxClipsEndSec() {
+        let maxEnd = 0;
+        tracks.forEach(t => {
+          if (t.clip && t.clip.buffer) {
+            const clipDuration = t.clip.buffer.duration / Math.max(0.1, tempoRate);
+            const endSec = (t.clip.offsetSec || 0) + clipDuration;
+            if (endSec > maxEnd) maxEnd = endSec;
+          }
+        });
+        return maxEnd;
+      }
+
       /* Selection & Delete Region Helpers */
       function clearSelection() {
         selectionState = null;
@@ -1096,7 +1110,6 @@
         const clipDuration = origBuf.duration;
         const clipEnd = clipOffset + clipDuration;
 
-        // Overlap with clip
         const delStart = Math.max(startSec, clipOffset);
         const delEnd = Math.min(endSec, clipEnd);
 
@@ -1187,7 +1200,6 @@
           if (viewWidth <= 0) return;
           const scrollLeft = tl.scrollLeft;
 
-          // Keep yellow playhead visible & smoothly follow along as it moves
           if (headX > scrollLeft + viewWidth * 0.75) {
             tl.scrollLeft = headX - viewWidth * 0.25;
           } else if (headX < scrollLeft) {
@@ -1530,6 +1542,21 @@
             compMakeupDb: 1.0
           };
         }
+        if (presetName === "keyboard") {
+          return {
+            lowGain: -1.0,
+            midGain: 1.5,
+            highGain: 2.5,
+            reverbMix: 0.16,
+            reverbDecay: 2.0,
+            delayTime: 0.34,
+            delayFeedback: 0.24,
+            delayMix: 0.08,
+            compThreshold: -18,
+            compRatio: 3.5,
+            compMakeupDb: 1.0
+          };
+        }
         if (presetName === "vocal") {
           return {
             lowGain: -3.0,
@@ -1543,6 +1570,21 @@
             compThreshold: -18,
             compRatio: 4,
             compMakeupDb: 1.5
+          };
+        }
+        if (presetName === "other") {
+          return {
+            lowGain: 0.5,
+            midGain: 1.0,
+            highGain: 1.5,
+            reverbMix: 0.1,
+            reverbDecay: 1.5,
+            delayTime: 0.3,
+            delayFeedback: 0.2,
+            delayMix: 0.05,
+            compThreshold: -18,
+            compRatio: 3.5,
+            compMakeupDb: 1.0
           };
         }
         return defaultFx();
@@ -1689,7 +1731,16 @@
         if (!isPlaying || isCountingIn) return playheadSec;
         const ctx = ensureAudioContext();
         const rateFactor = isRecording ? 1 : tempoRate;
-        return Math.max(0, anchorTimeSec + (ctx.currentTime - anchorCtxTime) * rateFactor);
+        const rawSec = Math.max(0, anchorTimeSec + (ctx.currentTime - anchorCtxTime) * rateFactor);
+
+        // During normal playback (not recording), clamp at end of audio clips
+        if (!isRecording) {
+          const maxClipEnd = getMaxClipsEndSec();
+          if (maxClipEnd > 0 && rawSec >= maxClipEnd) {
+            return maxClipEnd;
+          }
+        }
+        return rawSec;
       }
 
       function updateTimecodeDisplay(sec) {
@@ -1793,6 +1844,8 @@
       }
 
       function stopAllPlaybackNodes() {
+        cancelAnimationFrame(rafId);
+        rafId = null;
         activeSources.forEach(src => {
           try { src.stop(); } catch (_) {}
           try { src.disconnect(); } catch (_) {}
@@ -1832,15 +1885,35 @@
         recordBtn.textContent = "● Record";
       }
 
+      function finishPlaybackAtEnd(endSec) {
+        playheadSec = endSec;
+        anchorTimeSec = endSec;
+        isPlaying = false;
+        playBtn.textContent = "▶ Play";
+        stopAllPlaybackNodes();
+        updateTimecodeDisplay(endSec);
+        drawAllWaveforms();
+        syncTimelineScroll(endSec);
+        scheduleAutoSave(300);
+      }
+
       function startPlayback(startAtSec = playheadSec) {
         const ctx = ensureAudioContext();
         stopAllPlaybackNodes();
 
-        playheadSec = Math.max(0, startAtSec);
+        const maxClipEnd = getMaxClipsEndSec();
+        let startSec = Math.max(0, startAtSec);
+        if (maxClipEnd > 0 && startSec >= maxClipEnd) {
+          startSec = 0;
+        }
+
+        playheadSec = startSec;
         anchorTimeSec = playheadSec;
         anchorCtxTime = ctx.currentTime;
         isPlaying = true;
         playBtn.textContent = "⏸ Pause";
+        updateTimecodeDisplay(playheadSec);
+        drawAllWaveforms();
 
         const combinedRate = tempoRate * getSemitoneRate();
 
@@ -1891,6 +1964,7 @@
       function pausePlayback() {
         if (!isPlaying) return;
         playheadSec = getCurrentPlayhead();
+        anchorTimeSec = playheadSec;
         isPlaying = false;
         playBtn.textContent = "▶ Play";
         stopAllPlaybackNodes();
@@ -1923,9 +1997,10 @@
 
       function scrubToSec(targetSec) {
         if (isRecording || isCountingIn) return;
+        const ctx = ensureAudioContext();
         playheadSec = Math.max(0, targetSec);
         anchorTimeSec = playheadSec;
-        if (audioCtx) anchorCtxTime = audioCtx.currentTime;
+        anchorCtxTime = ctx.currentTime;
         updateTimecodeDisplay(playheadSec);
         drawAllWaveforms();
       }
@@ -2201,7 +2276,6 @@
           ? activeRecChunks.reduce((acc, chArr) => acc + chArr[0].length, 0)
           : 0;
 
-        // Record stop ပြီးတာနဲ့ အဝါရောင်မျဉ်းကို ရှေ့ဆုံးအစ (0s) ပြန်ပို့မယ်
         playheadSec = 0;
         anchorTimeSec = 0;
 
@@ -2672,7 +2746,8 @@
           trk.fx = applyInstrumentPreset(presetName);
           syncFxModalSliders(trk.fx);
           scheduleAutoSave(300, true);
-          showToast(`Applied ${presetName.toUpperCase()} preset to ${trk.name}.`);
+          const label = presetName === "other" ? "OTHER / INSTRUMENTAL" : presetName.toUpperCase();
+          showToast(`Applied ${label} preset to ${trk.name}.`);
         });
       });
 
@@ -2830,7 +2905,6 @@
           const ioRow = document.createElement("div");
           ioRow.className = "track-io-row";
 
-          // 2 Options Only: Default Input & Default Interface / USB Audio
           const inputSel = document.createElement("select");
           inputSel.id = `input-sel-${track.id}`;
           inputSel.innerHTML = `
@@ -2862,7 +2936,6 @@
           ioRow.appendChild(micCheckBtn);
           ioRow.appendChild(meterWrap);
 
-          // Trim Slider Removed — Only Vol & Pan remain
           const sliders = document.createElement("div");
           sliders.className = "track-sliders";
 
@@ -2915,7 +2988,6 @@
           const timeline = document.createElement("div");
           timeline.className = "track-timeline";
 
-          // Keep scrollbars synced across tracks when user manually scrolls one track
           timeline.addEventListener("scroll", () => {
             if (isPlaying || isRecording) return;
             const sl = timeline.scrollLeft;
@@ -2939,7 +3011,6 @@
             const rect = canvas.getBoundingClientRect();
             const clickX = Math.max(0, e.clientX - rect.left);
 
-            // Region selection mode (via Select button or Shift + Drag)
             if (selectMode || e.shiftKey) {
               isSelectingRegion = true;
               selectTrackId = track.id;
@@ -3005,13 +3076,12 @@
       function drawAllWaveforms() {
         pixelsPerSec = DEFAULT_PIXELS_PER_SEC;
         const currentSec = getCurrentPlayhead();
-        let maxSec = Math.max(20, currentSec + 5);
-        tracks.forEach(t => {
-          if (t.clip && t.clip.buffer) {
-            const endSec = (t.clip.offsetSec || 0) + t.clip.buffer.duration;
-            if (endSec + 4 > maxSec) maxSec = endSec + 4;
-          }
-        });
+        const maxClipEnd = getMaxClipsEndSec();
+
+        let maxSec = Math.max(20, maxClipEnd + 3);
+        if (isRecording) {
+          maxSec = Math.max(maxSec, currentSec + 5);
+        }
 
         const widthPx = Math.max(640, Math.ceil(maxSec * pixelsPerSec));
 
@@ -3078,7 +3148,6 @@
             }
           }
 
-          // Highlight selected region for cutting/deleting
           if (selectionState && selectionState.trackId === track.id) {
             const selX = selectionState.startSec * pixelsPerSec;
             const selW = Math.max(2, (selectionState.endSec - selectionState.startSec) * pixelsPerSec);
@@ -3137,6 +3206,13 @@
         const step = () => {
           if (!isPlaying && !isRecording) return;
           const cur = getCurrentPlayhead();
+          const maxClipEnd = getMaxClipsEndSec();
+
+          if (!isRecording && maxClipEnd > 0 && cur >= maxClipEnd) {
+            finishPlaybackAtEnd(maxClipEnd);
+            return;
+          }
+
           updateTimecodeDisplay(cur);
           drawAllWaveforms();
           syncTimelineScroll(cur);
@@ -3188,6 +3264,8 @@
         tempoRate = Number(tempoRange.value);
         tempoVal.textContent = `${Math.round(tempoRate * 100)}%`;
         playheadSec = curSec;
+        anchorTimeSec = curSec;
+        if (audioCtx) anchorCtxTime = audioCtx.currentTime;
         if (wasPlaying) {
           startPlayback(playheadSec);
         } else {
@@ -3201,6 +3279,8 @@
         const curSec = getCurrentPlayhead();
         keySemitones = Number(keySelect.value) || 0;
         playheadSec = curSec;
+        anchorTimeSec = curSec;
+        if (audioCtx) anchorCtxTime = audioCtx.currentTime;
         if (wasPlaying) {
           startPlayback(playheadSec);
         }

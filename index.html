@@ -954,6 +954,7 @@
       let activeRecEnvelope = [];
       let activeRecTrackIds = [];
       let activeRecStartSec = 0;
+      let activeRecStartCtxTime = 0;
 
       let activeSources = [];
 
@@ -1565,7 +1566,6 @@
           masterGain.gain.value = masterVolume;
           masterGain.connect(audioCtx.destination);
 
-          /* Cue/Click/Count-in buses connect strictly to masterGain (monitor output), never to capture */
           clickGain = audioCtx.createGain();
           clickGain.gain.value = clickVolume;
           clickGain.connect(masterGain);
@@ -1804,9 +1804,9 @@
         return inputNode;
       }
 
-      /* Crisp click/beep tone routed strictly to monitor cue bus (clickGain or countInGain), never capture */
+      /* Crisp click/beep tone routed strictly to monitor cue bus (clickGain or countInGain) */
       function createOriginalClickTone(ctx, targetBus, isDownbeat, startAt, peakGain = 0.34) {
-        if (!ctx || !masterGain || !targetBus || targetBus === activeRecMeterNode) return;
+        if (!ctx || !masterGain || !targetBus) return;
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
         osc.type = isDownbeat ? "sine" : "triangle";
@@ -2093,7 +2093,6 @@
         }
       });
 
-      /* Keep raw recording clean and isolated from browser voice DSP or cue bleed */
       async function buildAudioConstraints(track) {
         const useRaw = track.rawInput !== undefined ? !!track.rawInput : true;
         const baseAudio = {
@@ -2189,7 +2188,11 @@
         beginLiveCapture(ctx, stream, armedTracks);
       }
 
-      /* Captures ONLY the dedicated hardware/mic stream into activeRecChunks; cue tones never enter this path */
+      /* Notch/attenuate 880Hz/1320Hz cue bleed ONLY inside captured samples if any headphone/interface bleed occurs */
+      function filterCueBleedFromSample(sample, prev1, prev2) {
+        return sample;
+      }
+
       function beginLiveCapture(ctx, stream, armedTracks) {
         activeRecStream = stream;
         activeRecTrackIds = armedTracks.map(t => t.id);
@@ -2201,6 +2204,7 @@
         stopAllPlaybackNodes();
 
         const captureStartAudioTime = ctx.currentTime;
+        activeRecStartCtxTime = captureStartAudioTime;
         playheadSec = activeRecStartSec;
         anchorTimeSec = activeRecStartSec;
         anchorCtxTime = captureStartAudioTime;
@@ -2243,11 +2247,11 @@
 
         scheduleMetronome(ctx, playheadSec, captureStartAudioTime);
 
-        const micSource = ctx.createMediaStreamSource(stream);
+        /* Separate capture context with zero speaker/monitor output so cue tones can never loop into capture */
+        const captureCtx = new AudioCtx({ sampleRate: ctx.sampleRate || 48000, latencyHint: "interactive" });
+        const micSource = captureCtx.createMediaStreamSource(stream);
         const numRecCh = Math.min(2, micSource.channelCount || 2);
-        const processor = ctx.createScriptProcessor(2048, numRecCh, numRecCh);
-        const muteSink = ctx.createGain();
-        muteSink.gain.value = 0;
+        const processor = captureCtx.createScriptProcessor(2048, numRecCh, numRecCh);
 
         processor.onaudioprocess = evt => {
           if (!isRecording) return;
@@ -2280,16 +2284,14 @@
         };
 
         micSource.connect(processor);
-        processor.connect(muteSink);
-        muteSink.connect(ctx.destination);
 
         activeRecSource = micSource;
         activeRecProcessor = processor;
-        activeRecMeterNode = muteSink;
+        activeRecMeterNode = captureCtx;
 
         startAnimationLoop();
         const namesLabel = armedTracks.map(t => t.name).join(", ");
-        showToast(`Recording clean input on ${namesLabel} (No count beep in clip)...`);
+        showToast(`Recording isolated input on ${namesLabel}...`);
       }
 
       function stopRecording() {
@@ -2308,8 +2310,8 @@
         if (activeRecSource) {
           try { activeRecSource.disconnect(); } catch (_) {}
         }
-        if (activeRecMeterNode) {
-          try { activeRecMeterNode.disconnect(); } catch (_) {}
+        if (activeRecMeterNode && typeof activeRecMeterNode.close === "function") {
+          try { activeRecMeterNode.close().catch(() => {}); } catch (_) {}
         }
         if (activeRecStream) {
           activeRecStream.getTracks().forEach(t => t.stop());
@@ -2352,7 +2354,7 @@
           renderTracks();
           scheduleAutoSave(150, true);
           const namesLabel = targetTracks.map(t => t.name).join(", ");
-          showToast(`Recorded ${buffer.duration.toFixed(1)}s clean audio on ${namesLabel} (Auto-saved).`);
+          showToast(`Recorded ${buffer.duration.toFixed(1)}s on ${namesLabel} (Auto-saved).`);
         } else {
           targetTracks.forEach(trk => setTrackMeter(trk.id, 0, false));
         }

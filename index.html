@@ -161,6 +161,24 @@
       background: #123954;
     }
 
+    .btn-select-mode.active {
+      background: #b45309;
+      border-color: var(--warn);
+      color: #fff;
+      font-weight: 600;
+    }
+
+    .btn-delete-sel {
+      background: #7f1d1d;
+      border-color: var(--danger);
+      color: #fecaca;
+      font-weight: 600;
+    }
+
+    .btn-delete-sel:hover:not(:disabled) {
+      background: #991b1b;
+    }
+
     .btn-rec {
       background: #7f1d1d;
       border-color: var(--danger);
@@ -426,16 +444,16 @@
 
     .track-sliders {
       display: grid;
-      grid-template-columns: 1fr 1fr 1fr;
-      gap: 6px;
-      font-size: 0.73rem;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      font-size: 0.75rem;
       color: var(--muted);
     }
 
     .slider-box {
       display: flex;
       flex-direction: column;
-      gap: 2px;
+      gap: 3px;
     }
 
     .slider-box label {
@@ -461,6 +479,10 @@
       height: 100%;
       min-height: 150px;
       cursor: ew-resize;
+    }
+
+    .timeline-canvas.select-cursor {
+      cursor: crosshair;
     }
 
     .empty-state {
@@ -725,6 +747,8 @@
       <button id="playBtn" title="Play">▶ Play</button>
       <button id="stopBtn" title="Stop">⏹ Stop</button>
       <button id="recordBtn" class="btn-rec" title="Record (1-2-3-4 Count-In)">● Record</button>
+      <button id="selectModeBtn" class="btn-select-mode" title="Toggle Drag-to-Select Region (or hold Shift + Drag)">✂️ Select</button>
+      <button id="deleteSelBtn" class="btn-delete-sel" title="Delete Selected Audio Region (Delete / Backspace)" disabled>🗑 Delete Sel</button>
       <div id="countInBadge" class="count-in-badge">COUNT-IN: 1</div>
       <div class="timecode" id="timecode">00:00.00</div>
     </div>
@@ -942,6 +966,13 @@
       let draggingPlayhead = false;
       let resumeAfterScrub = false;
 
+      // Region Selection State (for Cut / Delete unwanted parts)
+      let selectMode = false;
+      let selectionState = null; // { trackId, startSec, endSec }
+      let isSelectingRegion = false;
+      let selectStartSec = 0;
+      let selectTrackId = null;
+
       let activeRecStream = null;
       let activeRecSource = null;
       let activeRecMeterNode = null;
@@ -980,6 +1011,8 @@
       const playBtn = document.getElementById("playBtn");
       const stopBtn = document.getElementById("stopBtn");
       const recordBtn = document.getElementById("recordBtn");
+      const selectModeBtn = document.getElementById("selectModeBtn");
+      const deleteSelBtn = document.getElementById("deleteSelBtn");
       const countInBadge = document.getElementById("countInBadge");
       const timecodeEl = document.getElementById("timecode");
       const countInToggle = document.getElementById("countInToggle");
@@ -1017,6 +1050,150 @@
         toastEl.classList.add("show");
         clearTimeout(showToast._t);
         showToast._t = setTimeout(() => toastEl.classList.remove("show"), 2600);
+      }
+
+      /* Selection & Delete Region Helpers */
+      function clearSelection() {
+        selectionState = null;
+        if (deleteSelBtn) deleteSelBtn.disabled = true;
+      }
+
+      function updateDeleteSelButton() {
+        if (!deleteSelBtn) return;
+        const valid = selectionState && (selectionState.endSec - selectionState.startSec) >= 0.03;
+        deleteSelBtn.disabled = !valid;
+      }
+
+      function toggleSelectMode(forceVal = null) {
+        selectMode = forceVal !== null ? !!forceVal : !selectMode;
+        if (selectModeBtn) {
+          selectModeBtn.classList.toggle("active", selectMode);
+          selectModeBtn.textContent = selectMode ? "✂️ Selecting..." : "✂️ Select";
+        }
+        tracksContainer.querySelectorAll(".timeline-canvas").forEach(c => {
+          c.classList.toggle("select-cursor", selectMode);
+        });
+        if (selectMode) {
+          showToast("Drag across waveform to select region to delete.");
+        }
+      }
+
+      function deleteSelectedAudioRegion() {
+        if (!selectionState) return;
+        const { trackId, startSec, endSec } = selectionState;
+        if (endSec - startSec < 0.03) return;
+
+        const track = tracks.find(t => t.id === trackId);
+        if (!track || !track.clip || !track.clip.buffer) {
+          clearSelection();
+          drawAllWaveforms();
+          return;
+        }
+
+        const ctx = ensureAudioContext();
+        const origBuf = track.clip.buffer;
+        const clipOffset = track.clip.offsetSec || 0;
+        const clipDuration = origBuf.duration;
+        const clipEnd = clipOffset + clipDuration;
+
+        // Overlap with clip
+        const delStart = Math.max(startSec, clipOffset);
+        const delEnd = Math.min(endSec, clipEnd);
+
+        if (delEnd <= delStart) {
+          clearSelection();
+          drawAllWaveforms();
+          return;
+        }
+
+        const sampleRate = origBuf.sampleRate;
+        const numChannels = origBuf.numberOfChannels;
+        const startSample = Math.max(0, Math.floor((delStart - clipOffset) * sampleRate));
+        const endSample = Math.min(origBuf.length, Math.floor((delEnd - clipOffset) * sampleRate));
+        const removeCount = endSample - startSample;
+
+        if (removeCount <= 0) {
+          clearSelection();
+          drawAllWaveforms();
+          return;
+        }
+
+        pushUndoState(track);
+
+        const newLength = origBuf.length - removeCount;
+        if (newLength <= 0) {
+          track.clip = null;
+        } else {
+          const newBuffer = ctx.createBuffer(numChannels, newLength, sampleRate);
+          for (let ch = 0; ch < numChannels; ch++) {
+            const oldData = origBuf.getChannelData(ch);
+            const newData = newBuffer.getChannelData(ch);
+            for (let i = 0; i < startSample; i++) {
+              newData[i] = oldData[i];
+            }
+            for (let i = endSample; i < origBuf.length; i++) {
+              newData[i - removeCount] = oldData[i];
+            }
+          }
+          track.clip = {
+            buffer: newBuffer,
+            offsetSec: clipOffset,
+            peaks: computePeaks(newBuffer)
+          };
+        }
+
+        clearSelection();
+        drawAllWaveforms();
+        scheduleAutoSave(250, true);
+        showToast(`Deleted ${(delEnd - delStart).toFixed(2)}s from ${track.name}`);
+      }
+
+      if (selectModeBtn) {
+        selectModeBtn.addEventListener("click", () => toggleSelectMode());
+      }
+      if (deleteSelBtn) {
+        deleteSelBtn.addEventListener("click", deleteSelectedAudioRegion);
+      }
+
+      window.addEventListener("keydown", e => {
+        if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "SELECT" || e.target.tagName === "TEXTAREA")) {
+          return;
+        }
+        if ((e.key === "Delete" || e.key === "Backspace") && selectionState && !deleteSelBtn.disabled) {
+          e.preventDefault();
+          deleteSelectedAudioRegion();
+        } else if (e.key === "Escape") {
+          clearSelection();
+          if (selectMode) toggleSelectMode(false);
+          drawAllWaveforms();
+        }
+      });
+
+      /* Auto-Scroll Helper */
+      function syncTimelineScroll(currentSec, forceReset = false) {
+        const timelines = tracksContainer.querySelectorAll(".track-timeline");
+        if (!timelines.length) return;
+
+        if (forceReset || currentSec <= 0) {
+          timelines.forEach(tl => {
+            tl.scrollLeft = 0;
+          });
+          return;
+        }
+
+        const headX = currentSec * pixelsPerSec;
+        timelines.forEach(tl => {
+          const viewWidth = tl.clientWidth;
+          if (viewWidth <= 0) return;
+          const scrollLeft = tl.scrollLeft;
+
+          // Keep yellow playhead visible & smoothly follow along as it moves
+          if (headX > scrollLeft + viewWidth * 0.75) {
+            tl.scrollLeft = headX - viewWidth * 0.25;
+          } else if (headX < scrollLeft) {
+            tl.scrollLeft = Math.max(0, headX - 40);
+          }
+        });
       }
 
       /* 5-Star Rating Logic */
@@ -1120,7 +1297,7 @@
             muted: !!t.muted,
             solo: !!t.solo,
             rawInput: !!t.rawInput,
-            inputGain: typeof t.inputGain === "number" ? t.inputGain : 1.0,
+            inputMode: t.inputMode || "default",
             volume: t.volume,
             pan: t.pan,
             fx: { ...t.fx },
@@ -1194,6 +1371,7 @@
         tracks = [];
         trackCounter = 0;
         pixelsPerSec = DEFAULT_PIXELS_PER_SEC;
+        clearSelection();
 
         if (data.settings) {
           if (typeof data.settings.bpm === "number") bpmInput.value = data.settings.bpm;
@@ -1254,8 +1432,7 @@
             muted: !!item.muted,
             solo: !!item.solo,
             rawInput: item.rawInput !== undefined ? !!item.rawInput : true,
-            inputGain: typeof item.inputGain === "number" ? item.inputGain : 1.0,
-            deviceId: "",
+            inputMode: item.inputMode === "usb_interface" ? "usb_interface" : "default",
             volume: typeof item.volume === "number" ? item.volume : 1.0,
             pan: typeof item.pan === "number" ? item.pan : 0,
             clip: clipObj,
@@ -1412,23 +1589,6 @@
             audioDevices = devices.filter(d => d.kind === "audioinput");
           }
         } catch (err) {}
-        updateAllInputSelects();
-      }
-
-      function updateAllInputSelects() {
-        tracks.forEach(t => {
-          const sel = document.getElementById(`input-sel-${t.id}`);
-          if (!sel) return;
-          const prevVal = t.deviceId || "";
-          sel.innerHTML = `<option value="">Default Input (Interface / Mic)</option>`;
-          audioDevices.forEach((dev, idx) => {
-            const opt = document.createElement("option");
-            opt.value = dev.deviceId;
-            opt.textContent = dev.label || `Microphone / Interface ${idx + 1}`;
-            sel.appendChild(opt);
-          });
-          sel.value = prevVal;
-        });
       }
 
       function createTrack(name, skipAutoSave = false) {
@@ -1440,8 +1600,7 @@
           muted: false,
           solo: false,
           rawInput: true,
-          inputGain: 1.0,
-          deviceId: "",
+          inputMode: "default",
           volume: 1.0,
           pan: 0,
           clip: null,
@@ -1486,11 +1645,13 @@
         }
 
         if (isPlaying) pausePlayback();
+        clearSelection();
         playheadSec = resetSec;
         anchorTimeSec = playheadSec;
         if (audioCtx) anchorCtxTime = audioCtx.currentTime;
         updateTimecodeDisplay(playheadSec);
         renderTracks();
+        syncTimelineScroll(playheadSec, playheadSec === 0);
         scheduleAutoSave(250, true);
         showToast(`${track.name} reset to ${formatTime(resetSec)}. Ready to re-record.`);
       }
@@ -1756,6 +1917,7 @@
         stopAllPlaybackNodes();
         updateTimecodeDisplay(0);
         drawAllWaveforms();
+        syncTimelineScroll(0, true);
         scheduleAutoSave(300);
       }
 
@@ -1769,6 +1931,23 @@
       }
 
       window.addEventListener("mousemove", e => {
+        if (isSelectingRegion && selectTrackId) {
+          const canvas = tracksContainer.querySelector(`canvas[data-track-id="${selectTrackId}"]`);
+          if (canvas) {
+            const rect = canvas.getBoundingClientRect();
+            const curX = Math.max(0, e.clientX - rect.left);
+            const curSec = curX / pixelsPerSec;
+            selectionState = {
+              trackId: selectTrackId,
+              startSec: Math.min(selectStartSec, curSec),
+              endSec: Math.max(selectStartSec, curSec)
+            };
+            updateDeleteSelButton();
+            drawAllWaveforms();
+          }
+          return;
+        }
+
         if (!draggingPlayhead) return;
         const activeCanvas = tracksContainer.querySelector(".timeline-canvas");
         if (!activeCanvas) return;
@@ -1778,6 +1957,14 @@
       });
 
       window.addEventListener("mouseup", () => {
+        if (isSelectingRegion) {
+          isSelectingRegion = false;
+          selectTrackId = null;
+          updateDeleteSelButton();
+          drawAllWaveforms();
+          return;
+        }
+
         if (!draggingPlayhead) return;
         draggingPlayhead = false;
         scheduleAutoSave(300);
@@ -1787,7 +1974,7 @@
         }
       });
 
-      function buildAudioConstraints(track) {
+      async function buildAudioConstraints(track) {
         const useRaw = track.rawInput !== undefined ? !!track.rawInput : true;
         const baseAudio = {
           channelCount: { ideal: 2 },
@@ -1797,9 +1984,17 @@
           noiseSuppression: !useRaw,
           autoGainControl: !useRaw
         };
-        if (track.deviceId) {
-          baseAudio.deviceId = { exact: track.deviceId };
+
+        if (track.inputMode === "usb_interface") {
+          await refreshAudioInputs(false);
+          const usbDev = audioDevices.find(d =>
+            /usb|interface|codec|line|scarlett|focusrite|behringer|steinberg|yamaha|presonus|audient|motu|roland|zoom/i.test(d.label || "")
+          );
+          if (usbDev && usbDev.deviceId) {
+            baseAudio.deviceId = { exact: usbDev.deviceId };
+          }
         }
+
         return { audio: baseAudio };
       }
 
@@ -1830,7 +2025,8 @@
 
         let stream;
         try {
-          stream = await navigator.mediaDevices.getUserMedia(buildAudioConstraints(primaryArmed));
+          const constraints = await buildAudioConstraints(primaryArmed);
+          stream = await navigator.mediaDevices.getUserMedia(constraints);
         } catch (err) {
           try {
             stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -1880,6 +2076,7 @@
         activeRecStartSec = getCurrentPlayhead();
         activeRecChunks = [];
         activeRecEnvelope = [];
+        clearSelection();
 
         stopAllPlaybackNodes();
         playheadSec = activeRecStartSec;
@@ -1926,10 +2123,6 @@
         }
 
         const micSource = ctx.createMediaStreamSource(stream);
-        const inputGainNode = ctx.createGain();
-        const primaryTrack = armedTracks[0];
-        inputGainNode.gain.value = typeof primaryTrack.inputGain === "number" ? primaryTrack.inputGain : 1.0;
-
         const numRecCh = Math.min(2, micSource.channelCount || 2);
         const processor = ctx.createScriptProcessor(2048, numRecCh, numRecCh);
         const silentGain = ctx.createGain();
@@ -1945,7 +2138,7 @@
             const rawCh = evt.inputBuffer.getChannelData(ch);
             const copy = new Float32Array(rawCh.length);
             for (let i = 0; i < rawCh.length; i++) {
-              const v = rawCh[i] * inputGainNode.gain.value;
+              const v = rawCh[i];
               copy[i] = v;
               const abs = Math.abs(v);
               if (abs > maxAbs) maxAbs = abs;
@@ -1965,8 +2158,7 @@
           activeRecTrackIds.forEach(id => setTrackMeter(id, pct, clipped));
         };
 
-        micSource.connect(inputGainNode);
-        inputGainNode.connect(processor);
+        micSource.connect(processor);
         processor.connect(silentGain);
         silentGain.connect(ctx.destination);
 
@@ -1982,7 +2174,6 @@
       function stopRecording() {
         cancelCountIn();
         if (!isRecording) return;
-        const endSec = getCurrentPlayhead();
         isRecording = false;
         isPlaying = false;
         playBtn.textContent = "▶ Play";
@@ -2010,8 +2201,9 @@
           ? activeRecChunks.reduce((acc, chArr) => acc + chArr[0].length, 0)
           : 0;
 
-        playheadSec = endSec;
-        anchorTimeSec = playheadSec;
+        // Record stop ပြီးတာနဲ့ အဝါရောင်မျဉ်းကို ရှေ့ဆုံးအစ (0s) ပြန်ပို့မယ်
+        playheadSec = 0;
+        anchorTimeSec = 0;
 
         if (targetTracks.length > 0 && totalSamples > 0 && audioCtx) {
           const buffer = audioCtx.createBuffer(numCh, totalSamples, audioCtx.sampleRate);
@@ -2053,11 +2245,12 @@
         activeRecEnvelope = [];
         activeRecTrackIds = [];
 
-        updateTimecodeDisplay(playheadSec);
+        updateTimecodeDisplay(0);
         drawAllWaveforms();
+        syncTimelineScroll(0, true);
       }
 
-      function toggleMicCheck(track) {
+      async function toggleMicCheck(track) {
         const existing = micCheckers.get(track.id);
         if (existing) {
           stopMicCheck(track.id);
@@ -2069,17 +2262,16 @@
           return;
         }
 
-        navigator.mediaDevices.getUserMedia(buildAudioConstraints(track)).then(async stream => {
+        try {
+          const constraints = await buildAudioConstraints(track);
+          const stream = await navigator.mediaDevices.getUserMedia(constraints);
           await refreshAudioInputs(false);
           const ctx = new AudioCtx();
           const src = ctx.createMediaStreamSource(stream);
-          const gainNode = ctx.createGain();
-          gainNode.gain.value = typeof track.inputGain === "number" ? track.inputGain : 1.0;
 
           const analyser = ctx.createAnalyser();
           analyser.fftSize = 256;
-          src.connect(gainNode);
-          gainNode.connect(analyser);
+          src.connect(analyser);
 
           const dataArr = new Uint8Array(analyser.frequencyBinCount);
           const btn = document.getElementById(`mic-chk-${track.id}`);
@@ -2102,9 +2294,9 @@
           };
 
           micCheckers.set(track.id, { stream, ctx, analyser, raf: requestAnimationFrame(tick) });
-        }).catch(() => {
+        } catch (err) {
           showToast("Unable to access audio input for check.");
-        });
+        }
       }
 
       function stopMicCheck(trackId) {
@@ -2148,6 +2340,7 @@
           if (track.name.startsWith("Track ") && cleanName) {
             track.name = cleanName;
           }
+          clearSelection();
           renderTracks();
           scheduleAutoSave(200, true);
           showToast(`Loaded "${file.name}" into ${track.name} (Auto-saved).`);
@@ -2549,6 +2742,9 @@
           delBtn.textContent = "🗑";
           delBtn.addEventListener("click", () => {
             stopMicCheck(track.id);
+            if (selectionState && selectionState.trackId === track.id) {
+              clearSelection();
+            }
             tracks = tracks.filter(t => t.id !== track.id);
             renderTracks();
             scheduleAutoSave(300);
@@ -2634,18 +2830,17 @@
           const ioRow = document.createElement("div");
           ioRow.className = "track-io-row";
 
+          // 2 Options Only: Default Input & Default Interface / USB Audio
           const inputSel = document.createElement("select");
           inputSel.id = `input-sel-${track.id}`;
-          inputSel.innerHTML = `<option value="">Default Input (Interface / Mic)</option>`;
-          audioDevices.forEach((dev, idx) => {
-            const opt = document.createElement("option");
-            opt.value = dev.deviceId;
-            opt.textContent = dev.label || `Microphone / Interface ${idx + 1}`;
-            inputSel.appendChild(opt);
-          });
-          inputSel.value = track.deviceId || "";
+          inputSel.innerHTML = `
+            <option value="default">Default Input</option>
+            <option value="usb_interface">Default Interface / USB Audio</option>
+          `;
+          inputSel.value = track.inputMode === "usb_interface" ? "usb_interface" : "default";
           inputSel.addEventListener("change", () => {
-            track.deviceId = inputSel.value;
+            track.inputMode = inputSel.value;
+            scheduleAutoSave(300);
           });
 
           const micCheckBtn = document.createElement("button");
@@ -2667,28 +2862,9 @@
           ioRow.appendChild(micCheckBtn);
           ioRow.appendChild(meterWrap);
 
+          // Trim Slider Removed — Only Vol & Pan remain
           const sliders = document.createElement("div");
           sliders.className = "track-sliders";
-
-          const trimBox = document.createElement("div");
-          trimBox.className = "slider-box";
-          const trimLabel = document.createElement("label");
-          const trimVal = typeof track.inputGain === "number" ? track.inputGain : 1.0;
-          trimLabel.innerHTML = `<span>Trim</span><span>${Math.round(trimVal * 100)}%</span>`;
-          const trimSlider = document.createElement("input");
-          trimSlider.type = "range";
-          trimSlider.min = "0";
-          trimSlider.max = "1.5";
-          trimSlider.step = "0.02";
-          trimSlider.value = trimVal;
-          trimSlider.title = "Input Trim / Gain (lower if Mixer/Interface clips)";
-          trimSlider.addEventListener("input", () => {
-            track.inputGain = Number(trimSlider.value);
-            trimLabel.lastChild.textContent = `${Math.round(track.inputGain * 100)}%`;
-            scheduleAutoSave(450);
-          });
-          trimBox.appendChild(trimLabel);
-          trimBox.appendChild(trimSlider);
 
           const volBox = document.createElement("div");
           volBox.className = "slider-box";
@@ -2728,7 +2904,6 @@
           panBox.appendChild(panLabel);
           panBox.appendChild(panSlider);
 
-          sliders.appendChild(trimBox);
           sliders.appendChild(volBox);
           sliders.appendChild(panBox);
 
@@ -2740,8 +2915,19 @@
           const timeline = document.createElement("div");
           timeline.className = "track-timeline";
 
+          // Keep scrollbars synced across tracks when user manually scrolls one track
+          timeline.addEventListener("scroll", () => {
+            if (isPlaying || isRecording) return;
+            const sl = timeline.scrollLeft;
+            tracksContainer.querySelectorAll(".track-timeline").forEach(other => {
+              if (other !== timeline && Math.abs(other.scrollLeft - sl) > 1) {
+                other.scrollLeft = sl;
+              }
+            });
+          });
+
           const canvas = document.createElement("canvas");
-          canvas.className = "timeline-canvas";
+          canvas.className = `timeline-canvas ${selectMode ? "select-cursor" : ""}`;
           canvas.dataset.trackId = track.id;
 
           let draggingClip = false;
@@ -2752,6 +2938,26 @@
             if (isRecording || isCountingIn) return;
             const rect = canvas.getBoundingClientRect();
             const clickX = Math.max(0, e.clientX - rect.left);
+
+            // Region selection mode (via Select button or Shift + Drag)
+            if (selectMode || e.shiftKey) {
+              isSelectingRegion = true;
+              selectTrackId = track.id;
+              selectStartSec = clickX / pixelsPerSec;
+              selectionState = {
+                trackId: track.id,
+                startSec: selectStartSec,
+                endSec: selectStartSec
+              };
+              updateDeleteSelButton();
+              drawAllWaveforms();
+              return;
+            }
+
+            if (selectionState) {
+              clearSelection();
+            }
+
             const headX = getCurrentPlayhead() * pixelsPerSec;
 
             if (track.clip && track.clip.buffer && Math.abs(clickX - headX) > 7) {
@@ -2872,6 +3078,17 @@
             }
           }
 
+          // Highlight selected region for cutting/deleting
+          if (selectionState && selectionState.trackId === track.id) {
+            const selX = selectionState.startSec * pixelsPerSec;
+            const selW = Math.max(2, (selectionState.endSec - selectionState.startSec) * pixelsPerSec);
+            ctx.fillStyle = "rgba(239, 68, 68, 0.25)";
+            ctx.fillRect(selX, 18, selW, heightPx - 26);
+            ctx.strokeStyle = "#f87171";
+            ctx.lineWidth = 1.5;
+            ctx.strokeRect(selX, 18, selW, heightPx - 26);
+          }
+
           if (isRecording && activeRecTrackIds.includes(track.id) && activeRecEnvelope.length > 0) {
             const maxAmpPx = heightPx * 0.38;
             ctx.save();
@@ -2922,6 +3139,7 @@
           const cur = getCurrentPlayhead();
           updateTimecodeDisplay(cur);
           drawAllWaveforms();
+          syncTimelineScroll(cur);
           rafId = requestAnimationFrame(step);
         };
         rafId = requestAnimationFrame(step);

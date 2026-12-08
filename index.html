@@ -1850,11 +1850,12 @@
 
       function scheduleMetronome(ctx, startSec = 0, exactStartAudioTime = null) {
         stopMetronomeScheduler();
+        if (isRecording) return;
         const shouldSoundClick = !!(metronomeToggle && metronomeToggle.checked);
-        if (!shouldSoundClick && !isRecording) return;
+        if (!shouldSoundClick) return;
 
         const bpm = Math.max(40, Math.min(240, Number(bpmInput.value) || 120));
-        const effectiveBpm = bpm * (isRecording ? 1 : tempoRate);
+        const effectiveBpm = bpm * tempoRate;
         const secondsPerBeat = 60 / effectiveBpm;
         const baseAudioTime = exactStartAudioTime !== null ? exactStartAudioTime : ctx.currentTime;
 
@@ -1869,7 +1870,7 @@
 
         const lookaheadSec = 0.14;
         const pumpScheduler = () => {
-          if (!isPlaying) return;
+          if (!isPlaying || isRecording) return;
           if (ctx.state === "suspended") {
             ctx.resume().catch(() => {});
           }
@@ -2186,7 +2187,7 @@
         beginLiveCapture(ctx, stream, armedTracks);
       }
 
-      /* Dedicated capture pipeline: notch filters for 880Hz/1320Hz cue bleed + silent sink so processor callbacks always fire */
+      /* Capture pipeline with initial 1-2-3-4 count-in only and silent sink so processor callbacks always fire */
       function beginLiveCapture(ctx, stream, armedTracks) {
         activeRecStream = stream;
         activeRecTrackIds = armedTracks.map(t => t.id);
@@ -2238,8 +2239,6 @@
           activeSources.push(src);
         });
 
-        scheduleMetronome(ctx, playheadSec, captureStartAudioTime);
-
         const captureCtx = new AudioCtx({ sampleRate: ctx.sampleRate || 48000, latencyHint: "interactive" });
         if (captureCtx.state === "suspended") {
           captureCtx.resume().catch(() => {});
@@ -2247,16 +2246,6 @@
 
         const micSource = captureCtx.createMediaStreamSource(stream);
         const numRecCh = Math.min(2, micSource.channelCount || 2);
-
-        const notch880 = captureCtx.createBiquadFilter();
-        notch880.type = "notch";
-        notch880.frequency.value = 880;
-        notch880.Q.value = 18;
-
-        const notch1320 = captureCtx.createBiquadFilter();
-        notch1320.type = "notch";
-        notch1320.frequency.value = 1320;
-        notch1320.Q.value = 18;
 
         const processor = captureCtx.createScriptProcessor(2048, numRecCh, numRecCh);
         const silentSink = captureCtx.createGain();
@@ -2292,9 +2281,7 @@
           activeRecTrackIds.forEach(id => setTrackMeter(id, pct, clipped));
         };
 
-        micSource.connect(notch880);
-        notch880.connect(notch1320);
-        notch1320.connect(processor);
+        micSource.connect(processor);
         processor.connect(silentSink);
         silentSink.connect(captureCtx.destination);
 
@@ -2304,7 +2291,7 @@
 
         startAnimationLoop();
         const namesLabel = armedTracks.map(t => t.name).join(", ");
-        showToast(`Recording guitar input on ${namesLabel}...`);
+        showToast(`Recording on ${namesLabel}...`);
       }
 
       function stopRecording() {

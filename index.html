@@ -276,7 +276,7 @@
     }
 
     .control-pill input[type="range"] {
-      width: 78px;
+      width: 72px;
       accent-color: var(--accent);
       cursor: pointer;
     }
@@ -285,6 +285,39 @@
       padding: 3px 7px;
       font-size: 0.78rem;
       border-radius: 5px;
+    }
+
+    .vol-step-btn {
+      padding: 2px 6px;
+      font-size: 0.76rem;
+      font-weight: 700;
+      line-height: 1.1;
+      border-radius: 5px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      color: var(--text);
+      min-width: 22px;
+      text-align: center;
+    }
+
+    .vol-step-btn:hover:not(:disabled) {
+      background: #23324a;
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .vol-slider-row {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .vol-slider-row input[type="range"] {
+      flex: 1;
+      min-width: 0;
+      accent-color: var(--accent);
+      cursor: pointer;
+      margin: 0;
     }
 
     .workspace {
@@ -491,7 +524,7 @@
 
     .track-sliders {
       display: grid;
-      grid-template-columns: 1fr 1fr;
+      grid-template-columns: 1.25fr 0.95fr;
       gap: 10px;
       font-size: 0.75rem;
       color: var(--muted);
@@ -783,11 +816,13 @@
         </select>
       </label>
 
-      <label class="control-pill">
-        <span>Master Volume</span>
+      <div class="control-pill">
+        <span>Master Vol</span>
+        <button type="button" id="masterVolMinus" class="vol-step-btn" title="Decrease Master Volume (-1%)">-</button>
         <input type="range" id="masterVol" min="0" max="1.5" step="0.01" value="1" />
+        <button type="button" id="masterVolPlus" class="vol-step-btn" title="Increase Master Volume (+1%)">+</button>
         <span id="masterVolVal">100%</span>
-      </label>
+      </div>
     </div>
   </div>
 
@@ -915,6 +950,8 @@
       const tempoVal = document.getElementById("tempoVal");
       const keySelect = document.getElementById("keySelect");
       const masterVolInput = document.getElementById("masterVol");
+      const masterVolMinus = document.getElementById("masterVolMinus");
+      const masterVolPlus = document.getElementById("masterVolPlus");
       const masterVolVal = document.getElementById("masterVolVal");
       const toastEl = document.getElementById("toast");
 
@@ -923,6 +960,17 @@
         toastEl.classList.add("show");
         clearTimeout(showToast._t);
         showToast._t = setTimeout(() => toastEl.classList.remove("show"), 2600);
+      }
+
+      function setMasterVolumeValue(newVal) {
+        const clamped = Math.max(0, Math.min(1.5, Number(newVal.toFixed(2))));
+        masterVolume = clamped;
+        masterVolInput.value = String(clamped);
+        masterVolVal.textContent = `${Math.round(clamped * 100)}%`;
+        if (masterGain) {
+          masterGain.gain.value = clamped;
+        }
+        scheduleAutoSave(450);
       }
 
       function getMaxClipsEndSec() {
@@ -2733,19 +2781,48 @@
           const volLabel = document.createElement("label");
           const volPct = Math.round(track.volume * 100);
           volLabel.innerHTML = `<span>Vol</span><span>${volPct}%</span>`;
+
+          const volRow = document.createElement("div");
+          volRow.className = "vol-slider-row";
+
+          const volMinusBtn = document.createElement("button");
+          volMinusBtn.type = "button";
+          volMinusBtn.className = "vol-step-btn";
+          volMinusBtn.title = "Decrease Track Volume (-1%)";
+          volMinusBtn.textContent = "-";
+
           const volSlider = document.createElement("input");
           volSlider.type = "range";
           volSlider.min = "0";
           volSlider.max = "1.5";
           volSlider.step = "0.01";
           volSlider.value = track.volume;
-          volSlider.addEventListener("input", () => {
-            track.volume = Number(volSlider.value);
-            volLabel.lastChild.textContent = `${Math.round(track.volume * 100)}%`;
+
+          const volPlusBtn = document.createElement("button");
+          volPlusBtn.type = "button";
+          volPlusBtn.className = "vol-step-btn";
+          volPlusBtn.title = "Increase Track Volume (+1%)";
+          volPlusBtn.textContent = "+";
+
+          const applyTrackVol = val => {
+            const clamped = Math.max(0, Math.min(1.5, Number(val.toFixed(2))));
+            track.volume = clamped;
+            volSlider.value = String(clamped);
+            volLabel.lastChild.textContent = `${Math.round(clamped * 100)}%`;
+            drawAllWaveforms();
             scheduleAutoSave(450);
-          });
+          };
+
+          volSlider.addEventListener("input", () => applyTrackVol(Number(volSlider.value)));
+          volMinusBtn.addEventListener("click", () => applyTrackVol(track.volume - 0.01));
+          volPlusBtn.addEventListener("click", () => applyTrackVol(track.volume + 0.01));
+
+          volRow.appendChild(volMinusBtn);
+          volRow.appendChild(volSlider);
+          volRow.appendChild(volPlusBtn);
+
           volBox.appendChild(volLabel);
-          volBox.appendChild(volSlider);
+          volBox.appendChild(volRow);
 
           const panBox = document.createElement("div");
           panBox.className = "slider-box";
@@ -3081,12 +3158,13 @@
       });
 
       masterVolInput.addEventListener("input", () => {
-        masterVolume = Number(masterVolInput.value);
-        masterVolVal.textContent = `${Math.round(masterVolume * 100)}%`;
-        if (masterGain) {
-          masterGain.gain.value = masterVolume;
-        }
-        scheduleAutoSave(450);
+        setMasterVolumeValue(Number(masterVolInput.value));
+      });
+      masterVolMinus.addEventListener("click", () => {
+        setMasterVolumeValue(masterVolume - 0.01);
+      });
+      masterVolPlus.addEventListener("click", () => {
+        setMasterVolumeValue(masterVolume + 0.01);
       });
 
       window.addEventListener("resize", drawAllWaveforms);

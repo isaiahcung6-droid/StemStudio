@@ -789,14 +789,6 @@
         <span>1-2-3-4</span>
       </label>
 
-      <div class="control-pill">
-        <span>Count Vol</span>
-        <button type="button" id="countVolMinus" class="vol-step-btn" title="Decrease Count-In Volume (-5%)">-</button>
-        <input type="range" id="countVolRange" min="0" max="1.5" step="0.05" value="0.55" />
-        <button type="button" id="countVolPlus" class="vol-step-btn" title="Increase Count-In Volume (+5%)">+</button>
-        <span id="countVolVal">55%</span>
-      </div>
-
       <label class="control-pill">
         <input type="checkbox" id="metronomeToggle" checked />
         <span>Click</span>
@@ -936,6 +928,10 @@
 
       let countInTimers = [];
       let countInOscNodes = [];
+      let pendingCountInStream = null;
+      let pendingCountInArmedTracks = null;
+      let pendingCountInCaptureCtx = null;
+      let pendingCountInDest = null;
 
       let draggingPlayhead = false;
       let resumeAfterScrub = false;
@@ -988,10 +984,6 @@
       const countInBadge = document.getElementById("countInBadge");
       const timecodeEl = document.getElementById("timecode");
       const countInToggle = document.getElementById("countInToggle");
-      const countVolRange = document.getElementById("countVolRange");
-      const countVolMinus = document.getElementById("countVolMinus");
-      const countVolPlus = document.getElementById("countVolPlus");
-      const countVolVal = document.getElementById("countVolVal");
       const metronomeToggle = document.getElementById("metronomeToggle");
       const bpmInput = document.getElementById("bpmInput");
       const clickVolRange = document.getElementById("clickVolRange");
@@ -1067,17 +1059,6 @@
         clickVolVal.textContent = `${Math.round(clamped * 100)}%`;
         if (clickGain) {
           clickGain.gain.value = clamped;
-        }
-        scheduleAutoSave(450);
-      }
-
-      function setCountInVolumeValue(newVal) {
-        const clamped = Math.max(0, Math.min(1.5, Number(newVal.toFixed(2))));
-        countInVolume = clamped;
-        countVolRange.value = String(clamped);
-        countVolVal.textContent = `${Math.round(clamped * 100)}%`;
-        if (countInGain) {
-          countInGain.gain.value = clamped;
         }
         scheduleAutoSave(450);
       }
@@ -1436,7 +1417,7 @@
           if (typeof data.settings.clickEnabled === "boolean") metronomeToggle.checked = data.settings.clickEnabled;
           if (typeof data.settings.clickVolume === "number") setClickVolumeValue(data.settings.clickVolume);
           if (typeof data.settings.countInEnabled === "boolean") countInToggle.checked = data.settings.countInEnabled;
-          if (typeof data.settings.countInVolume === "number") setCountInVolumeValue(data.settings.countInVolume);
+          if (typeof data.settings.countInVolume === "number") countInVolume = data.settings.countInVolume;
           if (typeof data.settings.tempoRate === "number") {
             tempoRate = data.settings.tempoRate;
             tempoRange.value = tempoRate;
@@ -1803,8 +1784,8 @@
         return inputNode;
       }
 
-      function createOriginalClickTone(ctx, targetBus, isDownbeat, startAt, peakGain = 0.34) {
-        if (!ctx || !masterGain || !targetBus) return;
+      function createOriginalClickTone(ctx, targetBus, isDownbeat, startAt, peakGain = 0.34, extraSink = null) {
+        if (!ctx || !targetBus) return;
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
         osc.type = isDownbeat ? "sine" : "triangle";
@@ -1814,6 +1795,12 @@
         gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.065);
         osc.connect(gain);
         gain.connect(targetBus);
+        if (extraSink) {
+          const recTap = ctx.createGain();
+          recTap.gain.value = 0.55;
+          osc.connect(recTap);
+          recTap.connect(extraSink);
+        }
         osc.start(t);
         osc.stop(t + 0.07);
         return { osc, gain };
@@ -1901,13 +1888,13 @@
         }
       }
 
-      function playCountInBeep(ctx, beatNumber) {
+      function playCountInBeep(ctx, beatNumber, extraSink = null) {
         if (!countInGain) {
           countInGain = ctx.createGain();
           countInGain.gain.value = countInVolume;
           countInGain.connect(masterGain);
         }
-        const nodeObj = createOriginalClickTone(ctx, countInGain, beatNumber === 1, ctx.currentTime, 0.34);
+        const nodeObj = createOriginalClickTone(ctx, countInGain, beatNumber === 1, ctx.currentTime, 0.34, extraSink);
         if (nodeObj) {
           countInOscNodes.push(nodeObj.osc);
         }
@@ -1923,6 +1910,16 @@
           try { osc.disconnect(); } catch (_) {}
         });
         countInOscNodes = [];
+        if (pendingCountInStream) {
+          pendingCountInStream.getTracks().forEach(t => t.stop());
+          pendingCountInStream = null;
+        }
+        if (pendingCountInCaptureCtx && typeof pendingCountInCaptureCtx.close === "function") {
+          pendingCountInCaptureCtx.close().catch(() => {});
+          pendingCountInCaptureCtx = null;
+        }
+        pendingCountInArmedTracks = null;
+        pendingCountInDest = null;
         setCountInBadgeState("idle", "COUNT-IN: --");
         recordBtn.classList.remove("counting");
         recordBtn.textContent = "● Record";
@@ -2164,10 +2161,68 @@
           const bpm = Math.max(40, Math.min(240, Number(bpmInput.value) || 120));
           const beatMs = ((60 / bpm) * 1000) / Math.max(0.1, tempoRate);
 
+          const preCaptureCtx = new AudioCtx({ sampleRate: ctx.sampleRate || 48000, latencyHint: "interactive" });
+          if (preCaptureCtx.state === "suspended") {
+            preCaptureCtx.resume().catch(() => {});
+          }
+          const micSource = preCaptureCtx.createMediaStreamSource(stream);
+          const numRecCh = Math.min(2, micSource.channelCount || 2);
+          const processor = preCaptureCtx.createScriptProcessor(2048, numRecCh, numRecCh);
+          const recMixBus = preCaptureCtx.createGain();
+          recMixBus.gain.value = 1.0;
+          const silentSink = preCaptureCtx.createGain();
+          silentSink.gain.value = 0;
+
+          activeRecTrackIds = armedTracks.map(t => t.id);
+          activeRecStartSec = getCurrentPlayhead();
+          activeRecChunks = [];
+          activeRecEnvelope = [];
+
+          processor.onaudioprocess = evt => {
+            if (!isCountingIn && !isRecording) return;
+            const channels = [];
+            let maxAbs = 0;
+            let clipped = false;
+
+            for (let ch = 0; ch < numRecCh; ch++) {
+              const rawCh = evt.inputBuffer.getChannelData(ch);
+              const copy = new Float32Array(rawCh.length);
+              for (let i = 0; i < rawCh.length; i++) {
+                const v = rawCh[i];
+                copy[i] = v;
+                const abs = Math.abs(v);
+                if (abs > maxAbs) maxAbs = abs;
+                if (abs >= 0.99) clipped = true;
+              }
+              channels.push(copy);
+            }
+
+            activeRecChunks.push(channels);
+            activeRecEnvelope.push({
+              sec: getCurrentPlayhead(),
+              level: Math.min(1, maxAbs),
+              clipped
+            });
+
+            const pct = Math.min(100, maxAbs * 115);
+            activeRecTrackIds.forEach(id => setTrackMeter(id, pct, clipped));
+          };
+
+          micSource.connect(recMixBus);
+          micSource.connect(processor);
+          recMixBus.connect(processor);
+          processor.connect(silentSink);
+          silentSink.connect(preCaptureCtx.destination);
+
+          pendingCountInStream = stream;
+          pendingCountInArmedTracks = armedTracks;
+          pendingCountInCaptureCtx = preCaptureCtx;
+          pendingCountInDest = recMixBus;
+
           const showBeat = beatNum => {
             if (!isCountingIn) return;
             setCountInBadgeState("countin", `COUNT-IN: ${beatNum}`);
-            playCountInBeep(ctx, beatNum);
+            playCountInBeep(ctx, beatNum, recMixBus);
           };
 
           showBeat(1);
@@ -2177,8 +2232,24 @@
           countInTimers.push(
             setTimeout(() => {
               if (!isCountingIn) return;
-              cancelCountIn();
-              beginLiveCapture(ctx, stream, armedTracks);
+              isCountingIn = false;
+              countInTimers.forEach(id => clearTimeout(id));
+              countInTimers = [];
+              countInOscNodes.forEach(osc => {
+                try { osc.stop(); } catch (_) {}
+                try { osc.disconnect(); } catch (_) {}
+              });
+              countInOscNodes = [];
+              setCountInBadgeState("idle", "COUNT-IN: --");
+              recordBtn.classList.remove("counting");
+              recordBtn.textContent = "● Record";
+
+              beginLiveCapture(ctx, stream, armedTracks, {
+                existingCaptureCtx: preCaptureCtx,
+                existingMicSource: micSource,
+                existingProcessor: processor,
+                keepExistingChunks: true
+              });
             }, beatMs * 4)
           );
           return;
@@ -2187,13 +2258,19 @@
         beginLiveCapture(ctx, stream, armedTracks);
       }
 
-      /* Capture pipeline with initial 1-2-3-4 count-in only and silent sink so processor callbacks always fire */
-      function beginLiveCapture(ctx, stream, armedTracks) {
+      /* Capture pipeline supporting initial count-in audio inclusion across any armed track */
+      function beginLiveCapture(ctx, stream, armedTracks, reused = null) {
         activeRecStream = stream;
         activeRecTrackIds = armedTracks.map(t => t.id);
-        activeRecStartSec = getCurrentPlayhead();
-        activeRecChunks = [];
-        activeRecEnvelope = [];
+        if (!reused || !reused.keepExistingChunks) {
+          activeRecStartSec = getCurrentPlayhead();
+          activeRecChunks = [];
+          activeRecEnvelope = [];
+        }
+        pendingCountInStream = null;
+        pendingCountInArmedTracks = null;
+        pendingCountInCaptureCtx = null;
+        pendingCountInDest = null;
         clearSelection();
 
         stopAllPlaybackNodes();
@@ -2239,55 +2316,61 @@
           activeSources.push(src);
         });
 
-        const captureCtx = new AudioCtx({ sampleRate: ctx.sampleRate || 48000, latencyHint: "interactive" });
-        if (captureCtx.state === "suspended") {
-          captureCtx.resume().catch(() => {});
-        }
-
-        const micSource = captureCtx.createMediaStreamSource(stream);
-        const numRecCh = Math.min(2, micSource.channelCount || 2);
-
-        const processor = captureCtx.createScriptProcessor(2048, numRecCh, numRecCh);
-        const silentSink = captureCtx.createGain();
-        silentSink.gain.value = 0;
-
-        processor.onaudioprocess = evt => {
-          if (!isRecording) return;
-          const channels = [];
-          let maxAbs = 0;
-          let clipped = false;
-
-          for (let ch = 0; ch < numRecCh; ch++) {
-            const rawCh = evt.inputBuffer.getChannelData(ch);
-            const copy = new Float32Array(rawCh.length);
-            for (let i = 0; i < rawCh.length; i++) {
-              const v = rawCh[i];
-              copy[i] = v;
-              const abs = Math.abs(v);
-              if (abs > maxAbs) maxAbs = abs;
-              if (abs >= 0.99) clipped = true;
-            }
-            channels.push(copy);
+        if (reused && reused.existingCaptureCtx && reused.existingProcessor && reused.existingMicSource) {
+          activeRecSource = reused.existingMicSource;
+          activeRecProcessor = reused.existingProcessor;
+          activeRecMeterNode = reused.existingCaptureCtx;
+        } else {
+          const captureCtx = new AudioCtx({ sampleRate: ctx.sampleRate || 48000, latencyHint: "interactive" });
+          if (captureCtx.state === "suspended") {
+            captureCtx.resume().catch(() => {});
           }
 
-          activeRecChunks.push(channels);
-          activeRecEnvelope.push({
-            sec: getCurrentPlayhead(),
-            level: Math.min(1, maxAbs),
-            clipped
-          });
+          const micSource = captureCtx.createMediaStreamSource(stream);
+          const numRecCh = Math.min(2, micSource.channelCount || 2);
 
-          const pct = Math.min(100, maxAbs * 115);
-          activeRecTrackIds.forEach(id => setTrackMeter(id, pct, clipped));
-        };
+          const processor = captureCtx.createScriptProcessor(2048, numRecCh, numRecCh);
+          const silentSink = captureCtx.createGain();
+          silentSink.gain.value = 0;
 
-        micSource.connect(processor);
-        processor.connect(silentSink);
-        silentSink.connect(captureCtx.destination);
+          processor.onaudioprocess = evt => {
+            if (!isRecording) return;
+            const channels = [];
+            let maxAbs = 0;
+            let clipped = false;
 
-        activeRecSource = micSource;
-        activeRecProcessor = processor;
-        activeRecMeterNode = captureCtx;
+            for (let ch = 0; ch < numRecCh; ch++) {
+              const rawCh = evt.inputBuffer.getChannelData(ch);
+              const copy = new Float32Array(rawCh.length);
+              for (let i = 0; i < rawCh.length; i++) {
+                const v = rawCh[i];
+                copy[i] = v;
+                const abs = Math.abs(v);
+                if (abs > maxAbs) maxAbs = abs;
+                if (abs >= 0.99) clipped = true;
+              }
+              channels.push(copy);
+            }
+
+            activeRecChunks.push(channels);
+            activeRecEnvelope.push({
+              sec: getCurrentPlayhead(),
+              level: Math.min(1, maxAbs),
+              clipped
+            });
+
+            const pct = Math.min(100, maxAbs * 115);
+            activeRecTrackIds.forEach(id => setTrackMeter(id, pct, clipped));
+          };
+
+          micSource.connect(processor);
+          processor.connect(silentSink);
+          silentSink.connect(captureCtx.destination);
+
+          activeRecSource = micSource;
+          activeRecProcessor = processor;
+          activeRecMeterNode = captureCtx;
+        }
 
         startAnimationLoop();
         const namesLabel = armedTracks.map(t => t.name).join(", ");
@@ -3407,9 +3490,6 @@
       recordBtn.addEventListener("click", triggerRecording);
 
       countInToggle.addEventListener("change", () => scheduleAutoSave(300));
-      countVolRange.addEventListener("input", () => setCountInVolumeValue(Number(countVolRange.value)));
-      countVolMinus.addEventListener("click", () => setCountInVolumeValue(countInVolume - 0.05));
-      countVolPlus.addEventListener("click", () => setCountInVolumeValue(countInVolume + 0.05));
 
       metronomeToggle.addEventListener("change", () => {
         if (isPlaying && audioCtx) {

@@ -1309,6 +1309,7 @@
             solo: !!t.solo,
             rawInput: !!t.rawInput,
             inputMode: t.inputMode || "default",
+            deviceId: t.deviceId || "",
             volume: t.volume,
             pan: t.pan,
             mixOpen: !!t.mixOpen,
@@ -1449,6 +1450,7 @@
             solo: !!item.solo,
             rawInput: item.rawInput !== undefined ? !!item.rawInput : true,
             inputMode: item.inputMode === "usb_interface" ? "usb_interface" : "default",
+            deviceId: item.deviceId || "",
             volume: typeof item.volume === "number" ? item.volume : 1.0,
             pan: typeof item.pan === "number" ? item.pan : 0,
             mixOpen: !!item.mixOpen,
@@ -1547,15 +1549,61 @@
         }
       }
 
+      function populateTrackInputSelects() {
+        tracks.forEach(track => {
+          const sel = document.getElementById(`input-sel-${track.id}`);
+          if (!sel) return;
+
+          const prevVal = sel.value;
+          const opts = [
+            { value: "default", label: "Default Input" },
+            { value: "usb_interface", label: "Default Interface / USB Audio" }
+          ];
+
+          const seenIds = new Set(["default", "usb_interface"]);
+          audioDevices.forEach((dev, idx) => {
+            if (!dev.deviceId || seenIds.has(dev.deviceId)) return;
+            seenIds.add(dev.deviceId);
+            const cleanLabel = (dev.label || "").trim() || `Audio Input ${idx + 1} (${dev.deviceId.slice(0, 6)})`;
+            opts.push({
+              value: `dev:${dev.deviceId}`,
+              label: cleanLabel
+            });
+          });
+
+          sel.innerHTML = "";
+          opts.forEach(o => {
+            const optionEl = document.createElement("option");
+            optionEl.value = o.value;
+            optionEl.textContent = o.label;
+            sel.appendChild(optionEl);
+          });
+
+          if (track.deviceId && opts.some(o => o.value === `dev:${track.deviceId}`)) {
+            sel.value = `dev:${track.deviceId}`;
+          } else if (track.inputMode === "usb_interface") {
+            sel.value = "usb_interface";
+          } else if (opts.some(o => o.value === prevVal)) {
+            sel.value = prevVal;
+          } else {
+            sel.value = "default";
+          }
+        });
+      }
+
       async function refreshAudioInputs(requestPermission = false) {
         try {
           if (requestPermission && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-            const tempStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-            tempStream.getTracks().forEach(t => t.stop());
+            const hasLabels = audioDevices.some(d => d.label && d.label.trim().length > 0);
+            if (!hasLabels) {
+              const tempStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+              tempStream.getTracks().forEach(t => t.stop());
+            }
           }
           if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
             const devices = await navigator.mediaDevices.enumerateDevices();
             audioDevices = devices.filter(d => d.kind === "audioinput");
+            populateTrackInputSelects();
           }
         } catch (err) {}
       }
@@ -1570,6 +1618,7 @@
           solo: false,
           rawInput: true,
           inputMode: "default",
+          deviceId: "",
           volume: 1.0,
           pan: 0,
           mixOpen: false,
@@ -2070,7 +2119,7 @@
         }
       });
 
-      async function buildAudioConstraints(track) {
+      async function openTrackInputStream(track) {
         const useRaw = track.rawInput !== undefined ? !!track.rawInput : true;
         const baseAudio = {
           channelCount: { ideal: 2 },
@@ -2079,17 +2128,37 @@
           autoGainControl: !useRaw
         };
 
-        if (track.inputMode === "usb_interface") {
-          await refreshAudioInputs(false);
-          const usbDev = audioDevices.find(d =>
-            /usb|interface|codec|line|scarlett|focusrite|behringer|steinberg|yamaha|presonus|audient|motu|roland|zoom/i.test(d.label || "")
-          );
-          if (usbDev && usbDev.deviceId) {
-            baseAudio.deviceId = { ideal: usbDev.deviceId };
+        await refreshAudioInputs(true);
+
+        if (track.deviceId) {
+          try {
+            return await navigator.mediaDevices.getUserMedia({
+              audio: { ...baseAudio, deviceId: { exact: track.deviceId } }
+            });
+          } catch (_) {
+            try {
+              return await navigator.mediaDevices.getUserMedia({
+                audio: { deviceId: { exact: track.deviceId } }
+              });
+            } catch (_) {}
           }
         }
 
-        return { audio: baseAudio };
+        if (track.inputMode === "usb_interface") {
+          const usbDev = audioDevices.find(d =>
+            /usb|interface|codec|line|scarlett|focusrite|behringer|steinberg|yamaha|presonus|audient|motu|roland|zoom|depusheng|alabs/i.test(d.label || "")
+          );
+          if (usbDev && usbDev.deviceId) {
+            track.deviceId = usbDev.deviceId;
+            try {
+              return await navigator.mediaDevices.getUserMedia({
+                audio: { ...baseAudio, deviceId: { exact: usbDev.deviceId } }
+              });
+            } catch (_) {}
+          }
+        }
+
+        return await navigator.mediaDevices.getUserMedia({ audio: baseAudio });
       }
 
       async function triggerRecording() {
@@ -2120,8 +2189,7 @@
 
         let stream;
         try {
-          const constraints = await buildAudioConstraints(primaryArmed);
-          stream = await navigator.mediaDevices.getUserMedia(constraints);
+          stream = await openTrackInputStream(primaryArmed);
         } catch (err) {
           try {
             stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -2382,8 +2450,7 @@
         }
 
         try {
-          const constraints = await buildAudioConstraints(track);
-          const stream = await navigator.mediaDevices.getUserMedia(constraints);
+          const stream = await openTrackInputStream(track);
           await refreshAudioInputs(false);
           const ctx = new AudioCtx();
           const src = ctx.createMediaStreamSource(stream);
@@ -2992,13 +3059,22 @@
 
           const inputSel = document.createElement("select");
           inputSel.id = `input-sel-${track.id}`;
-          inputSel.innerHTML = `
-            <option value="default">Default Input</option>
-            <option value="usb_interface">Default Interface / USB Audio</option>
-          `;
-          inputSel.value = track.inputMode === "usb_interface" ? "usb_interface" : "default";
-          inputSel.addEventListener("change", () => {
-            track.inputMode = inputSel.value;
+          inputSel.addEventListener("change", async () => {
+            const val = inputSel.value;
+            if (val.startsWith("dev:")) {
+              track.deviceId = val.slice(4);
+              track.inputMode = "device";
+            } else if (val === "usb_interface") {
+              track.deviceId = "";
+              track.inputMode = "usb_interface";
+            } else {
+              track.deviceId = "";
+              track.inputMode = "default";
+            }
+            if (micCheckers.has(track.id)) {
+              stopMicCheck(track.id);
+              await toggleMicCheck(track);
+            }
             scheduleAutoSave(300);
           });
 
@@ -3216,6 +3292,7 @@
           tracksContainer.appendChild(row);
         });
 
+        populateTrackInputSelects();
         drawAllWaveforms();
       }
 

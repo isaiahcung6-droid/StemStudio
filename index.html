@@ -522,7 +522,7 @@
       height: 100%;
       width: 0%;
       background: linear-gradient(90deg, #22c55e 0%, #eab308 75%, #ef4444 100%);
-      transition: width 0.05s linear;
+      transition: width 0.06s ease-out;
     }
 
     .meter-wrap.clipping {
@@ -557,7 +557,7 @@
 
     .track-timeline {
       position: relative;
-      background: #0d131d;
+      background: #0b1019;
       overflow-x: auto;
       min-height: 150px;
     }
@@ -881,6 +881,7 @@
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       let audioCtx = null;
       let masterGain = null;
+      let masterLimiter = null;
       let countInGain = null;
 
       let tracks = [];
@@ -1063,8 +1064,9 @@
           const recSrc = recBuffer.getChannelData(Math.min(ch, recBuffer.numberOfChannels - 1));
           const recCopyLen = Math.min(recSrc.length, totalLen - recStartSample);
           for (let i = 0; i < recCopyLen; i++) {
+            // Soft tanh saturation prevents harsh digital clipping when layering bass + instruments
             const mixed = dst[recStartSample + i] + recSrc[i];
-            dst[recStartSample + i] = Math.max(-1, Math.min(1, mixed));
+            dst[recStartSample + i] = Math.abs(mixed) > 0.85 ? Math.tanh(mixed) : mixed;
           }
         }
 
@@ -1560,7 +1562,7 @@
           delayFeedback: 0.3,
           reverbMix: 0,
           reverbDecay: 1.8,
-          ratio: 1
+          ratio: 2.5
         };
       }
 
@@ -1571,7 +1573,7 @@
           fx.highGain !== 0 ||
           fx.delayMix > 0 ||
           fx.reverbMix > 0 ||
-          fx.ratio > 1
+          fx.ratio !== 2.5
         );
       }
 
@@ -1581,14 +1583,24 @@
 
       function ensureAudioContext() {
         if (!audioCtx) {
-          audioCtx = new AudioCtx({ latencyHint: "interactive" });
+          audioCtx = new AudioCtx({ latencyHint: "playback" });
           masterGain = audioCtx.createGain();
           masterGain.gain.value = masterVolume;
-          masterGain.connect(audioCtx.destination);
+
+          // Master bus limiter prevents bass peaks from clipping or sounding unstable
+          masterLimiter = audioCtx.createDynamicsCompressor();
+          masterLimiter.threshold.value = -2.0;
+          masterLimiter.knee.value = 6.0;
+          masterLimiter.ratio.value = 12.0;
+          masterLimiter.attack.value = 0.002;
+          masterLimiter.release.value = 0.12;
+
+          masterGain.connect(masterLimiter);
+          masterLimiter.connect(audioCtx.destination);
 
           countInGain = audioCtx.createGain();
           countInGain.gain.value = countInVolume;
-          countInGain.connect(masterGain);
+          countInGain.connect(masterLimiter);
         }
         if (audioCtx.state === "suspended") {
           audioCtx.resume().catch(() => {});
@@ -1674,7 +1686,8 @@
         showToast(`${track.name} reverted to previous layer.`);
       }
 
-      function computePeaks(audioBuffer, numBuckets = 900) {
+      // High-resolution peak envelope for smooth DAW-style waveform line rendering
+      function computePeaks(audioBuffer, numBuckets = 2400) {
         const ch0 = audioBuffer.getChannelData(0);
         const ch1 = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : ch0;
         const len = ch0.length;
@@ -1753,34 +1766,41 @@
       function buildTrackFxChain(ctx, fx, destinationNode) {
         const inputNode = ctx.createGain();
 
+        // Sub-bass high-pass filter removes <32Hz rumble that causes bass guitar instability
+        const subFilter = ctx.createBiquadFilter();
+        subFilter.type = "highpass";
+        subFilter.frequency.value = 32;
+        subFilter.Q.value = 0.707;
+
         const lowFilter = ctx.createBiquadFilter();
         lowFilter.type = "lowshelf";
-        lowFilter.frequency.value = 120;
+        lowFilter.frequency.value = 110;
         lowFilter.gain.value = fx.lowGain;
 
         const midFilter = ctx.createBiquadFilter();
         midFilter.type = "peaking";
-        midFilter.frequency.value = 1000;
+        midFilter.frequency.value = 900;
         midFilter.Q.value = 1.0;
         midFilter.gain.value = fx.midGain;
 
         const highFilter = ctx.createBiquadFilter();
         highFilter.type = "highshelf";
-        highFilter.frequency.value = 6000;
+        highFilter.frequency.value = 5500;
         highFilter.gain.value = fx.highGain;
 
-        const ratioVal = Math.max(1, Number(fx.ratio) || 1);
+        const ratioVal = Math.max(1, Number(fx.ratio) || 2.5);
         const compressor = ctx.createDynamicsCompressor();
-        compressor.threshold.value = -18;
+        compressor.threshold.value = -16;
         compressor.ratio.value = ratioVal;
-        compressor.knee.value = 12;
-        compressor.attack.value = 0.005;
-        compressor.release.value = 0.15;
+        compressor.knee.value = 10;
+        compressor.attack.value = 0.008;
+        compressor.release.value = 0.14;
 
         const compGain = ctx.createGain();
-        compGain.gain.value = ratioVal > 1 ? Math.min(2.0, 1 + (ratioVal - 1) * 0.06) : 1.0;
+        compGain.gain.value = ratioVal > 2.5 ? Math.min(1.6, 1 + (ratioVal - 2.5) * 0.04) : 1.0;
 
-        inputNode.connect(lowFilter);
+        inputNode.connect(subFilter);
+        subFilter.connect(lowFilter);
         lowFilter.connect(midFilter);
         midFilter.connect(highFilter);
         highFilter.connect(compressor);
@@ -1857,11 +1877,11 @@
       }
 
       function playCountInBeep(ctx, beatNumber) {
-        if (!ctx || !masterGain || !isCountingIn) return;
+        if (!ctx || !masterLimiter || !isCountingIn) return;
         if (!countInGain) {
           countInGain = ctx.createGain();
           countInGain.gain.value = countInVolume;
-          countInGain.connect(masterGain);
+          countInGain.connect(masterLimiter);
         }
         const nodeObj = createCountInTone(ctx, countInGain, beatNumber === 1, ctx.currentTime, 0.34);
         if (nodeObj) {
@@ -2259,13 +2279,19 @@
         });
 
         try {
-          const captureCtx = new AudioCtx({ latencyHint: "interactive" });
+          const captureCtx = new AudioCtx({ latencyHint: "playback" });
           if (captureCtx.state === "suspended") {
             captureCtx.resume().catch(() => {});
           }
 
           const micSource = captureCtx.createMediaStreamSource(stream);
           const numRecCh = Math.min(2, Math.max(1, micSource.channelCount || 2));
+
+          // Filter sub-30Hz DC offset / low-end rumble on incoming bass guitar signal
+          const inputHpf = captureCtx.createBiquadFilter();
+          inputHpf.type = "highpass";
+          inputHpf.frequency.value = 30;
+          inputHpf.Q.value = 0.707;
 
           const processor = captureCtx.createScriptProcessor(4096, numRecCh, numRecCh);
           const silentSink = captureCtx.createGain();
@@ -2281,33 +2307,34 @@
             for (let ch = 0; ch < numRecCh; ch++) {
               const rawCh = evt.inputBuffer.getChannelData(ch);
               srcChannels.push(rawCh);
-              for (let i = 0; i < blockLen; i += 8) {
+              for (let i = 0; i < blockLen; i += 4) {
                 const abs = Math.abs(rawCh[i]);
                 if (abs > maxAbs) maxAbs = abs;
-                if (abs >= 0.99) clipped = true;
+                if (abs >= 0.985) clipped = true;
               }
             }
 
             appendRecordingSampleBlock(srcChannels, numRecCh, blockLen);
 
             const curSec = getCurrentPlayhead();
-            if (curSec - activeRecLastEnvSec >= 0.08 || clipped) {
+            if (curSec - activeRecLastEnvSec >= 0.04 || clipped) {
               activeRecLastEnvSec = curSec;
               if (activeRecEnvelope.length > 72000) {
                 activeRecEnvelope.shift();
               }
               activeRecEnvelope.push({
                 sec: curSec,
-                level: Math.min(1, maxAbs),
+                level: Math.min(0.95, maxAbs * 0.88),
                 clipped
               });
             }
 
-            const pct = Math.min(100, maxAbs * 115);
+            const pct = Math.min(100, maxAbs * 110);
             activeRecTrackIds.forEach(id => setTrackMeter(id, pct, clipped));
           };
 
-          micSource.connect(processor);
+          micSource.connect(inputHpf);
+          inputHpf.connect(processor);
           processor.connect(silentSink);
           silentSink.connect(captureCtx.destination);
 
@@ -2420,9 +2447,14 @@
           const ctx = new AudioCtx();
           const src = ctx.createMediaStreamSource(stream);
 
+          const hpf = ctx.createBiquadFilter();
+          hpf.type = "highpass";
+          hpf.frequency.value = 30;
+
           const analyser = ctx.createAnalyser();
           analyser.fftSize = 256;
-          src.connect(analyser);
+          src.connect(hpf);
+          hpf.connect(analyser);
 
           const dataArr = new Uint8Array(analyser.frequencyBinCount);
           const btn = document.getElementById(`mic-chk-${track.id}`);
@@ -2437,7 +2469,7 @@
               if (v > maxPeak) maxPeak = v;
               if (v >= 0.98) clipped = true;
             }
-            setTrackMeter(track.id, Math.min(100, maxPeak * 150), clipped);
+            setTrackMeter(track.id, Math.min(100, maxPeak * 135), clipped);
             const entry = micCheckers.get(track.id);
             if (entry) {
               entry.raf = requestAnimationFrame(tick);
@@ -2714,7 +2746,16 @@
 
         const offMaster = offlineCtx.createGain();
         offMaster.gain.value = masterVolume;
-        offMaster.connect(offlineCtx.destination);
+
+        const offLimiter = offlineCtx.createDynamicsCompressor();
+        offLimiter.threshold.value = -2.0;
+        offLimiter.knee.value = 6.0;
+        offLimiter.ratio.value = 12.0;
+        offLimiter.attack.value = 0.002;
+        offLimiter.release.value = 0.12;
+
+        offMaster.connect(offLimiter);
+        offLimiter.connect(offlineCtx.destination);
 
         audibleClips.forEach(track => {
           const src = offlineCtx.createBufferSource();
@@ -3292,7 +3333,7 @@
         drawAllWaveforms();
       }
 
-      // Quantize timeline length in 60s chunks so waveforms & playhead stay steady without jitter
+      // Render smooth DAW-style mirrored waveform line instead of blocky bars
       function drawAllWaveforms() {
         pixelsPerSec = DEFAULT_PIXELS_PER_SEC;
         const currentSec = getCurrentPlayhead();
@@ -3304,7 +3345,7 @@
         const effectivePxPerSec = pixelsPerSec;
         const widthPx = Math.max(640, Math.min(24000, Math.ceil(maxSec * effectivePxPerSec)));
 
-        tracks.forEach(track => {
+        tracks.forEach((track, trackIdx) => {
           const canvas = tracksContainer.querySelector(`canvas[data-track-id="${track.id}"]`);
           if (!canvas) return;
           const timelineEl = canvas.parentElement;
@@ -3338,9 +3379,9 @@
           const firstGridSec = Math.floor((drawStartX / effectivePxPerSec) / gridStepSec) * gridStepSec;
           const lastGridSec = Math.min(Math.ceil(maxSec), Math.ceil((drawEndX / effectivePxPerSec) / gridStepSec) * gridStepSec);
 
-          ctx.strokeStyle = "rgba(148, 163, 184, 0.1)";
+          ctx.strokeStyle = "rgba(148, 163, 184, 0.08)";
           ctx.lineWidth = 1;
-          ctx.fillStyle = "rgba(148, 163, 184, 0.55)";
+          ctx.fillStyle = "rgba(148, 163, 184, 0.5)";
           ctx.font = "11px ui-monospace, Menlo, monospace";
 
           for (let s = Math.max(0, firstGridSec); s <= lastGridSec; s += gridStepSec) {
@@ -3356,7 +3397,9 @@
           }
 
           const midY = heightPx * 0.5;
-          ctx.strokeStyle = "rgba(148, 163, 184, 0.14)";
+          // Studio zero-crossing centerline
+          ctx.strokeStyle = "rgba(148, 163, 184, 0.2)";
+          ctx.lineWidth = 1;
           ctx.beginPath();
           ctx.moveTo(drawStartX, midY);
           ctx.lineTo(drawEndX, midY);
@@ -3367,31 +3410,74 @@
             const clipW = track.clip.buffer.duration * effectivePxPerSec;
             const audible = isTrackAudible(track);
 
+            const isBassTrack = /bass/i.test(track.name || "");
+            const lineStroke = !audible
+              ? "#64748b"
+              : isBassTrack
+              ? "#34d399"
+              : trackIdx % 2 === 0
+              ? "#38bdf8"
+              : "#818cf8";
+            const fillTop = !audible
+              ? "rgba(100, 116, 139, 0.22)"
+              : isBassTrack
+              ? "rgba(52, 211, 153, 0.28)"
+              : trackIdx % 2 === 0
+              ? "rgba(56, 189, 248, 0.28)"
+              : "rgba(129, 140, 248, 0.28)";
+
             const visClipX = Math.max(clipX, drawStartX);
             const visClipEnd = Math.min(clipX + clipW, drawEndX);
             if (visClipEnd > visClipX) {
-              ctx.fillStyle = audible ? "rgba(56, 189, 248, 0.12)" : "rgba(100, 116, 139, 0.12)";
+              ctx.fillStyle = "rgba(15, 23, 42, 0.55)";
               ctx.fillRect(visClipX, 18, visClipEnd - visClipX, heightPx - 26);
             }
 
-            ctx.strokeStyle = audible ? "rgba(56, 189, 248, 0.45)" : "rgba(100, 116, 139, 0.35)";
+            ctx.strokeStyle = audible ? "rgba(148, 163, 184, 0.28)" : "rgba(100, 116, 139, 0.2)";
+            ctx.lineWidth = 1;
             ctx.strokeRect(clipX, 18, clipW, heightPx - 26);
 
             const peaks = track.clip.peaks;
-            const ampScale = (heightPx * 0.38) * Math.min(1.4, track.volume);
-            ctx.fillStyle = audible ? "#38bdf8" : "#64748b";
-
+            const ampScale = (heightPx * 0.36) * Math.min(1.25, track.volume);
             const startIdx = Math.max(0, Math.floor(((drawStartX - clipX) / Math.max(1, clipW)) * peaks.length));
-            const endIdx = Math.min(peaks.length, Math.ceil(((drawEndX - clipX) / Math.max(1, clipW)) * peaks.length));
+            const endIdx = Math.min(peaks.length - 1, Math.ceil(((drawEndX - clipX) / Math.max(1, clipW)) * peaks.length));
 
-            for (let i = startIdx; i < endIdx; i++) {
-              const frac = i / peaks.length;
-              const px = clipX + frac * clipW;
-              const barW = Math.max(1.5, clipW / peaks.length);
-              const [minV, maxV] = peaks[i];
-              const topY = midY - maxV * ampScale;
-              const botY = midY - minV * ampScale;
-              ctx.fillRect(px, topY, barW, Math.max(2, botY - topY));
+            if (endIdx > startIdx) {
+              const stepIdx = Math.max(1, Math.floor((endIdx - startIdx) / Math.max(1, drawEndX - drawStartX)));
+              const topPts = [];
+              const botPts = [];
+
+              for (let i = startIdx; i <= endIdx; i += stepIdx) {
+                const frac = i / Math.max(1, peaks.length - 1);
+                const px = clipX + frac * clipW;
+                const [minV, maxV] = peaks[i];
+                const topY = midY - Math.max(0.005, maxV) * ampScale;
+                const botY = midY - Math.min(-0.005, minV) * ampScale;
+                topPts.push([px, topY]);
+                botPts.push([px, botY]);
+              }
+
+              if (topPts.length > 1) {
+                ctx.save();
+                ctx.beginPath();
+                ctx.moveTo(topPts[0][0], midY);
+                for (let k = 0; k < topPts.length; k++) {
+                  ctx.lineTo(topPts[k][0], topPts[k][1]);
+                }
+                for (let k = botPts.length - 1; k >= 0; k--) {
+                  ctx.lineTo(botPts[k][0], botPts[k][1]);
+                }
+                ctx.closePath();
+
+                ctx.fillStyle = fillTop;
+                ctx.fill();
+
+                ctx.strokeStyle = lineStroke;
+                ctx.lineWidth = 1.35;
+                ctx.lineJoin = "round";
+                ctx.stroke();
+                ctx.restore();
+              }
             }
           }
 
@@ -3405,27 +3491,36 @@
             ctx.strokeRect(selX, 18, selW, heightPx - 26);
           }
 
-          if (isRecording && activeRecTrackIds.includes(track.id) && activeRecEnvelope.length > 0) {
-            const maxAmpPx = heightPx * 0.38;
-            ctx.save();
-            ctx.lineWidth = 2;
+          // Smooth continuous waveform line while live recording
+          if (isRecording && activeRecTrackIds.includes(track.id) && activeRecEnvelope.length > 1) {
+            const maxAmpPx = heightPx * 0.36;
+            const visiblePts = activeRecEnvelope.filter(
+              pt => pt.sec * effectivePxPerSec >= drawStartX - 20 && pt.sec * effectivePxPerSec <= drawEndX + 20
+            );
 
-            for (let i = 0; i < activeRecEnvelope.length; i++) {
-              const pt = activeRecEnvelope[i];
-              const x = pt.sec * effectivePxPerSec;
-              if (x < drawStartX - 10 || x > drawEndX + 10) continue;
-              const amp = Math.max(1.5, pt.level * maxAmpPx);
-              const topY = midY - amp;
-              const botY = midY + amp;
-
-              ctx.strokeStyle = pt.clipped ? "#ef4444" : "#f87171";
+            if (visiblePts.length > 1) {
+              ctx.save();
               ctx.beginPath();
-              ctx.moveTo(x, topY);
-              ctx.lineTo(x, botY);
+              ctx.moveTo(visiblePts[0].sec * effectivePxPerSec, midY);
+              for (let i = 0; i < visiblePts.length; i++) {
+                const x = visiblePts[i].sec * effectivePxPerSec;
+                const amp = Math.max(1.5, visiblePts[i].level * maxAmpPx);
+                ctx.lineTo(x, midY - amp);
+              }
+              for (let i = visiblePts.length - 1; i >= 0; i--) {
+                const x = visiblePts[i].sec * effectivePxPerSec;
+                const amp = Math.max(1.5, visiblePts[i].level * maxAmpPx);
+                ctx.lineTo(x, midY + amp);
+              }
+              ctx.closePath();
+              ctx.fillStyle = "rgba(248, 113, 113, 0.28)";
+              ctx.fill();
+              ctx.strokeStyle = "#f87171";
+              ctx.lineWidth = 1.5;
+              ctx.lineJoin = "round";
               ctx.stroke();
+              ctx.restore();
             }
-
-            ctx.restore();
           }
 
           const headX = currentSec * effectivePxPerSec;
@@ -3458,7 +3553,7 @@
             return;
           }
 
-          const minIntervalMs = isRecording ? 50 : 16;
+          const minIntervalMs = isRecording ? 40 : 16;
           if (!lastDrawUiTime || (nowMs - lastDrawUiTime) >= minIntervalMs) {
             lastDrawUiTime = nowMs;
             updateTimecodeDisplay(cur);

@@ -901,7 +901,6 @@
       let anchorTimeSec = 0;
       let anchorCtxTime = 0;
       let rafId = null;
-      let liveFxRestartTimer = null;
 
       let countInTimers = [];
       let countInOscNodes = [];
@@ -919,8 +918,10 @@
 
       let activeRecStream = null;
       let activeRecSource = null;
-      let activeRecMeterNode = null;
+      let activeRecHpf = null;
+      let activeRecPreamp = null;
       let activeRecProcessor = null;
+      let activeRecSilentSink = null;
       let activeRecBuffers = [];
       let activeRecSampleCount = 0;
       let activeRecChannelsCount = 1;
@@ -932,7 +933,8 @@
       let lastDrawnCanvasHeight = 0;
       let lastDrawUiTime = 0;
 
-      let activeSources = [];
+      // Keep live node references per track so sliders update smoothly with zero audio dropouts
+      let activePlaybackNodes = [];
 
       let autoSaveTimer = null;
       let isAutoSaving = false;
@@ -981,17 +983,26 @@
       countInToggle.checked = true;
       metronomeToggle.checked = false;
 
-      // Refresh active playback chain cleanly when mixing knobs/buttons change during playback
-      function refreshLivePlaybackMix() {
-        if (!isPlaying || isCountingIn) return;
-        clearTimeout(liveFxRestartTimer);
-        liveFxRestartTimer = setTimeout(() => {
-          if (!isPlaying || isCountingIn) return;
-          const curSec = getCurrentPlayhead();
-          playheadSec = curSec;
-          anchorTimeSec = curSec;
-          startPlayback(curSec);
-        }, 45);
+      // Update live audio nodes directly in real time without stopping/restarting playback
+      function updateLiveTrackParams(track) {
+        if (!audioCtx) return;
+        const now = audioCtx.currentTime;
+        const audible = isTrackAudible(track);
+        activePlaybackNodes.forEach(entry => {
+          if (entry.trackId !== track.id) return;
+          const targetVol = audible ? track.volume : 0;
+          entry.trackGain.gain.setTargetAtTime(targetVol, now, 0.015);
+          if (entry.panner) {
+            entry.panner.pan.setTargetAtTime(track.pan, now, 0.015);
+          }
+          if (entry.fxControls) {
+            entry.fxControls.update(track.fx, now);
+          }
+        });
+      }
+
+      function updateAllLiveAudibility() {
+        tracks.forEach(t => updateLiveTrackParams(t));
       }
 
       function appendRecordingSampleBlock(srcChannels, numCh, blockLen) {
@@ -1064,9 +1075,8 @@
           const recSrc = recBuffer.getChannelData(Math.min(ch, recBuffer.numberOfChannels - 1));
           const recCopyLen = Math.min(recSrc.length, totalLen - recStartSample);
           for (let i = 0; i < recCopyLen; i++) {
-            // Soft tanh saturation prevents harsh digital clipping when layering bass + instruments
-            const mixed = dst[recStartSample + i] + recSrc[i];
-            dst[recStartSample + i] = Math.abs(mixed) > 0.85 ? Math.tanh(mixed) : mixed;
+            // Clean linear summing (master bus limiter handles peak protection cleanly)
+            dst[recStartSample + i] += recSrc[i];
           }
         }
 
@@ -1100,8 +1110,8 @@
         masterVolume = clamped;
         masterVolInput.value = String(clamped);
         masterVolVal.textContent = `${Math.round(clamped * 100)}%`;
-        if (masterGain) {
-          masterGain.gain.value = clamped;
+        if (masterGain && audioCtx) {
+          masterGain.gain.setTargetAtTime(clamped, audioCtx.currentTime, 0.015);
         }
         scheduleAutoSave(450);
       }
@@ -1562,7 +1572,7 @@
           delayFeedback: 0.3,
           reverbMix: 0,
           reverbDecay: 1.8,
-          ratio: 2.5
+          ratio: 2.0
         };
       }
 
@@ -1573,7 +1583,7 @@
           fx.highGain !== 0 ||
           fx.delayMix > 0 ||
           fx.reverbMix > 0 ||
-          fx.ratio !== 2.5
+          fx.ratio !== 2.0
         );
       }
 
@@ -1583,17 +1593,17 @@
 
       function ensureAudioContext() {
         if (!audioCtx) {
-          audioCtx = new AudioCtx({ latencyHint: "playback" });
+          audioCtx = new AudioCtx({ latencyHint: "interactive" });
           masterGain = audioCtx.createGain();
           masterGain.gain.value = masterVolume;
 
-          // Master bus limiter prevents bass peaks from clipping or sounding unstable
+          // Transparent studio bus limiter (prevents clipping without squashing dynamics)
           masterLimiter = audioCtx.createDynamicsCompressor();
-          masterLimiter.threshold.value = -2.0;
-          masterLimiter.knee.value = 6.0;
-          masterLimiter.ratio.value = 12.0;
+          masterLimiter.threshold.value = -1.0;
+          masterLimiter.knee.value = 3.0;
+          masterLimiter.ratio.value = 10.0;
           masterLimiter.attack.value = 0.002;
-          masterLimiter.release.value = 0.12;
+          masterLimiter.release.value = 0.1;
 
           masterGain.connect(masterLimiter);
           masterLimiter.connect(audioCtx.destination);
@@ -1686,7 +1696,6 @@
         showToast(`${track.name} reverted to previous layer.`);
       }
 
-      // High-resolution peak envelope for smooth DAW-style waveform line rendering
       function computePeaks(audioBuffer, numBuckets = 2400) {
         const ch0 = audioBuffer.getChannelData(0);
         const ch1 = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : ch0;
@@ -1763,13 +1772,13 @@
         return impulse;
       }
 
+      // Build track FX chain with live parameter updaters so EQ/Delay/Reverb adjust smoothly
       function buildTrackFxChain(ctx, fx, destinationNode) {
         const inputNode = ctx.createGain();
 
-        // Sub-bass high-pass filter removes <32Hz rumble that causes bass guitar instability
         const subFilter = ctx.createBiquadFilter();
         subFilter.type = "highpass";
-        subFilter.frequency.value = 32;
+        subFilter.frequency.value = 35;
         subFilter.Q.value = 0.707;
 
         const lowFilter = ctx.createBiquadFilter();
@@ -1779,7 +1788,7 @@
 
         const midFilter = ctx.createBiquadFilter();
         midFilter.type = "peaking";
-        midFilter.frequency.value = 900;
+        midFilter.frequency.value = 950;
         midFilter.Q.value = 1.0;
         midFilter.gain.value = fx.midGain;
 
@@ -1788,16 +1797,16 @@
         highFilter.frequency.value = 5500;
         highFilter.gain.value = fx.highGain;
 
-        const ratioVal = Math.max(1, Number(fx.ratio) || 2.5);
+        const ratioVal = Math.max(1, Number(fx.ratio) || 2.0);
         const compressor = ctx.createDynamicsCompressor();
-        compressor.threshold.value = -16;
+        compressor.threshold.value = -18;
         compressor.ratio.value = ratioVal;
-        compressor.knee.value = 10;
+        compressor.knee.value = 8;
         compressor.attack.value = 0.008;
         compressor.release.value = 0.14;
 
         const compGain = ctx.createGain();
-        compGain.gain.value = ratioVal > 2.5 ? Math.min(1.6, 1 + (ratioVal - 2.5) * 0.04) : 1.0;
+        compGain.gain.value = ratioVal > 2.0 ? Math.min(1.5, 1 + (ratioVal - 2.0) * 0.04) : 1.0;
 
         inputNode.connect(subFilter);
         subFilter.connect(lowFilter);
@@ -1813,34 +1822,43 @@
         postEqNode.connect(dryGain);
         dryGain.connect(destinationNode);
 
-        if (fx.reverbMix > 0) {
-          const convolver = ctx.createConvolver();
-          convolver.buffer = createImpulseBuffer(ctx, fx.reverbDecay || 1.8);
-          const revSend = ctx.createGain();
-          revSend.gain.value = fx.reverbMix;
-          postEqNode.connect(revSend);
-          revSend.connect(convolver);
-          convolver.connect(destinationNode);
-        }
+        // Always wire reverb & delay sends so adjusting sliders from 0% -> >0% works live
+        const convolver = ctx.createConvolver();
+        convolver.buffer = createImpulseBuffer(ctx, fx.reverbDecay || 1.8);
+        const revSend = ctx.createGain();
+        revSend.gain.value = fx.reverbMix || 0;
+        postEqNode.connect(revSend);
+        revSend.connect(convolver);
+        convolver.connect(destinationNode);
 
-        if (fx.delayMix > 0) {
-          const delayNode = ctx.createDelay(2.0);
-          delayNode.delayTime.value = fx.delayTime || 0.3;
+        const delayNode = ctx.createDelay(2.0);
+        delayNode.delayTime.value = fx.delayTime || 0.3;
+        const feedbackGain = ctx.createGain();
+        feedbackGain.gain.value = Math.min(0.85, fx.delayFeedback || 0.3);
+        const delayWetGain = ctx.createGain();
+        delayWetGain.gain.value = fx.delayMix || 0;
 
-          const feedbackGain = ctx.createGain();
-          feedbackGain.gain.value = Math.min(0.85, fx.delayFeedback || 0.3);
+        postEqNode.connect(delayNode);
+        delayNode.connect(feedbackGain);
+        feedbackGain.connect(delayNode);
+        delayNode.connect(delayWetGain);
+        delayWetGain.connect(destinationNode);
 
-          const delayWetGain = ctx.createGain();
-          delayWetGain.gain.value = fx.delayMix;
+        const controls = {
+          update(newFx, now) {
+            lowFilter.gain.setTargetAtTime(newFx.lowGain, now, 0.015);
+            midFilter.gain.setTargetAtTime(newFx.midGain, now, 0.015);
+            highFilter.gain.setTargetAtTime(newFx.highGain, now, 0.015);
+            const r = Math.max(1, Number(newFx.ratio) || 2.0);
+            compressor.ratio.setTargetAtTime(r, now, 0.015);
+            const makeup = r > 2.0 ? Math.min(1.5, 1 + (r - 2.0) * 0.04) : 1.0;
+            compGain.gain.setTargetAtTime(makeup, now, 0.015);
+            revSend.gain.setTargetAtTime(newFx.reverbMix || 0, now, 0.015);
+            delayWetGain.gain.setTargetAtTime(newFx.delayMix || 0, now, 0.015);
+          }
+        };
 
-          postEqNode.connect(delayNode);
-          delayNode.connect(feedbackGain);
-          feedbackGain.connect(delayNode);
-          delayNode.connect(delayWetGain);
-          delayWetGain.connect(destinationNode);
-        }
-
-        return inputNode;
+        return { inputNode, controls };
       }
 
       function createCountInTone(ctx, targetBus, isDownbeat, startAt, peakGain = 0.34) {
@@ -1866,11 +1884,12 @@
       function stopAllPlaybackNodes() {
         cancelAnimationFrame(rafId);
         rafId = null;
-        activeSources.forEach(src => {
-          try { src.stop(); } catch (_) {}
-          try { src.disconnect(); } catch (_) {}
+        activePlaybackNodes.forEach(entry => {
+          try { entry.src.stop(); } catch (_) {}
+          try { entry.src.disconnect(); } catch (_) {}
+          try { entry.trackGain.disconnect(); } catch (_) {}
         });
-        activeSources = [];
+        activePlaybackNodes = [];
         if (!isCountingIn) {
           setCountInBadgeState("idle", "COUNT-IN: --");
         }
@@ -1943,8 +1962,9 @@
 
         const combinedRate = tempoRate * getSemitoneRate();
 
+        // Schedule all tracks with clips so live Mute/Solo toggles happen seamlessly without restarting
         tracks.forEach(track => {
-          if (!track.clip || !track.clip.buffer || !isTrackAudible(track)) return;
+          if (!track.clip || !track.clip.buffer) return;
           const clipStart = track.clip.offsetSec || 0;
           const clipDuration = track.clip.buffer.duration / tempoRate;
           const clipEnd = clipStart + clipDuration;
@@ -1956,15 +1976,15 @@
           src.playbackRate.value = combinedRate;
 
           const trackGain = ctx.createGain();
-          trackGain.gain.value = track.volume;
+          trackGain.gain.value = isTrackAudible(track) ? track.volume : 0;
 
           const panner = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
           if (panner) {
             panner.pan.value = track.pan;
           }
 
-          const fxEntry = buildTrackFxChain(ctx, track.fx, panner || trackGain);
-          src.connect(fxEntry);
+          const fxObj = buildTrackFxChain(ctx, track.fx, panner || trackGain);
+          src.connect(fxObj.inputNode);
           if (panner) {
             panner.connect(trackGain);
           }
@@ -1978,7 +1998,13 @@
             src.start(startAudioTime, bufferOffset);
           }
 
-          activeSources.push(src);
+          activePlaybackNodes.push({
+            trackId: track.id,
+            src,
+            trackGain,
+            panner,
+            fxControls: fxObj.controls
+          });
         });
 
         startAnimationLoop();
@@ -2076,6 +2102,7 @@
         const useRaw = track.rawInput !== undefined ? !!track.rawInput : true;
         const baseAudio = {
           channelCount: { ideal: 2 },
+          sampleRate: { ideal: 48000 },
           echoCancellation: !useRaw,
           noiseSuppression: !useRaw,
           autoGainControl: !useRaw
@@ -2247,7 +2274,7 @@
         const combinedRate = tempoRate * getSemitoneRate();
 
         tracks.forEach(track => {
-          if (!track.clip || !track.clip.buffer || !isTrackAudible(track)) return;
+          if (!track.clip || !track.clip.buffer) return;
           const clipStart = track.clip.offsetSec || 0;
           const clipDuration = track.clip.buffer.duration / tempoRate;
           const clipEnd = clipStart + clipDuration;
@@ -2258,13 +2285,13 @@
           src.playbackRate.value = combinedRate;
 
           const trackGain = ctx.createGain();
-          trackGain.gain.value = track.volume;
+          trackGain.gain.value = isTrackAudible(track) ? track.volume : 0;
 
           const panner = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
           if (panner) panner.pan.value = track.pan;
 
-          const fxEntry = buildTrackFxChain(ctx, track.fx, panner || trackGain);
-          src.connect(fxEntry);
+          const fxObj = buildTrackFxChain(ctx, track.fx, panner || trackGain);
+          src.connect(fxObj.inputNode);
           if (panner) panner.connect(trackGain);
           trackGain.connect(masterGain);
 
@@ -2275,26 +2302,33 @@
             const bufferOffset = (playheadSec - clipStart) * combinedRate;
             src.start(captureStartAudioTime, bufferOffset);
           }
-          activeSources.push(src);
+          activePlaybackNodes.push({
+            trackId: track.id,
+            src,
+            trackGain,
+            panner,
+            fxControls: fxObj.controls
+          });
         });
 
         try {
-          const captureCtx = new AudioCtx({ latencyHint: "playback" });
-          if (captureCtx.state === "suspended") {
-            captureCtx.resume().catch(() => {});
-          }
-
-          const micSource = captureCtx.createMediaStreamSource(stream);
+          // Use the SAME master AudioContext so sample rate & clock stay 100% locked in sync
+          const micSource = ctx.createMediaStreamSource(stream);
           const numRecCh = Math.min(2, Math.max(1, micSource.channelCount || 2));
 
-          // Filter sub-30Hz DC offset / low-end rumble on incoming bass guitar signal
-          const inputHpf = captureCtx.createBiquadFilter();
+          // Remove low-frequency room rumble / DC offset below 45Hz
+          const inputHpf = ctx.createBiquadFilter();
           inputHpf.type = "highpass";
-          inputHpf.frequency.value = 30;
+          inputHpf.frequency.value = 45;
           inputHpf.Q.value = 0.707;
 
-          const processor = captureCtx.createScriptProcessor(4096, numRecCh, numRecCh);
-          const silentSink = captureCtx.createGain();
+          // Clean Preamp Gain boost when Raw input is active (compensates for disabled browser AGC)
+          const primaryArmed = armedTracks[0];
+          const preampGain = ctx.createGain();
+          preampGain.gain.value = primaryArmed && primaryArmed.rawInput ? 1.45 : 1.05;
+
+          const processor = ctx.createScriptProcessor(2048, numRecCh, numRecCh);
+          const silentSink = ctx.createGain();
           silentSink.gain.value = 0;
 
           processor.onaudioprocess = evt => {
@@ -2334,13 +2368,16 @@
           };
 
           micSource.connect(inputHpf);
-          inputHpf.connect(processor);
+          inputHpf.connect(preampGain);
+          preampGain.connect(processor);
           processor.connect(silentSink);
-          silentSink.connect(captureCtx.destination);
+          silentSink.connect(ctx.destination);
 
           activeRecSource = micSource;
+          activeRecHpf = inputHpf;
+          activeRecPreamp = preampGain;
           activeRecProcessor = processor;
-          activeRecMeterNode = captureCtx;
+          activeRecSilentSink = silentSink;
         } catch (err) {
           showToast("Recording started (meter fallback active).");
         }
@@ -2363,11 +2400,17 @@
         if (activeRecProcessor) {
           try { activeRecProcessor.disconnect(); } catch (_) {}
         }
+        if (activeRecPreamp) {
+          try { activeRecPreamp.disconnect(); } catch (_) {}
+        }
+        if (activeRecHpf) {
+          try { activeRecHpf.disconnect(); } catch (_) {}
+        }
         if (activeRecSource) {
           try { activeRecSource.disconnect(); } catch (_) {}
         }
-        if (activeRecMeterNode && typeof activeRecMeterNode.close === "function") {
-          try { activeRecMeterNode.close().catch(() => {}); } catch (_) {}
+        if (activeRecSilentSink) {
+          try { activeRecSilentSink.disconnect(); } catch (_) {}
         }
         if (activeRecStream) {
           activeRecStream.getTracks().forEach(t => t.stop());
@@ -2412,8 +2455,10 @@
 
         activeRecStream = null;
         activeRecSource = null;
+        activeRecHpf = null;
+        activeRecPreamp = null;
         activeRecProcessor = null;
-        activeRecMeterNode = null;
+        activeRecSilentSink = null;
         activeRecBuffers = [];
         activeRecSampleCount = 0;
         activeRecChannelsCount = 1;
@@ -2444,17 +2489,21 @@
 
         try {
           const stream = await openTrackInputStream(track);
-          const ctx = new AudioCtx();
+          const ctx = ensureAudioContext();
           const src = ctx.createMediaStreamSource(stream);
 
           const hpf = ctx.createBiquadFilter();
           hpf.type = "highpass";
-          hpf.frequency.value = 30;
+          hpf.frequency.value = 45;
+
+          const preamp = ctx.createGain();
+          preamp.gain.value = track.rawInput ? 1.45 : 1.05;
 
           const analyser = ctx.createAnalyser();
           analyser.fftSize = 256;
           src.connect(hpf);
-          hpf.connect(analyser);
+          hpf.connect(preamp);
+          preamp.connect(analyser);
 
           const dataArr = new Uint8Array(analyser.frequencyBinCount);
           const btn = document.getElementById(`mic-chk-${track.id}`);
@@ -2476,7 +2525,7 @@
             }
           };
 
-          micCheckers.set(track.id, { stream, ctx, analyser, raf: requestAnimationFrame(tick) });
+          micCheckers.set(track.id, { stream, src, hpf, preamp, analyser, raf: requestAnimationFrame(tick) });
         } catch (err) {
           showToast("Unable to access audio input for check.");
         }
@@ -2486,8 +2535,10 @@
         const entry = micCheckers.get(trackId);
         if (!entry) return;
         if (entry.raf) cancelAnimationFrame(entry.raf);
+        if (entry.src) { try { entry.src.disconnect(); } catch (_) {} }
+        if (entry.hpf) { try { entry.hpf.disconnect(); } catch (_) {} }
+        if (entry.preamp) { try { entry.preamp.disconnect(); } catch (_) {} }
         if (entry.stream) entry.stream.getTracks().forEach(t => t.stop());
-        if (entry.ctx) entry.ctx.close().catch(() => {});
         micCheckers.delete(trackId);
         setTrackMeter(trackId, 0, false);
         const btn = document.getElementById(`mic-chk-${trackId}`);
@@ -2692,7 +2743,7 @@
         return pcm;
       }
 
-      function encodeMp3(audioBuffer, kbps = 192) {
+      function encodeMp3(audioBuffer, kbps = 256) {
         if (!window.lamejs || !window.lamejs.Mp3Encoder) {
           return null;
         }
@@ -2748,11 +2799,11 @@
         offMaster.gain.value = masterVolume;
 
         const offLimiter = offlineCtx.createDynamicsCompressor();
-        offLimiter.threshold.value = -2.0;
-        offLimiter.knee.value = 6.0;
-        offLimiter.ratio.value = 12.0;
+        offLimiter.threshold.value = -1.0;
+        offLimiter.knee.value = 3.0;
+        offLimiter.ratio.value = 10.0;
         offLimiter.attack.value = 0.002;
-        offLimiter.release.value = 0.12;
+        offLimiter.release.value = 0.1;
 
         offMaster.connect(offLimiter);
         offLimiter.connect(offlineCtx.destination);
@@ -2768,8 +2819,8 @@
           const panner = offlineCtx.createStereoPanner ? offlineCtx.createStereoPanner() : null;
           if (panner) panner.pan.value = track.pan;
 
-          const fxEntry = buildTrackFxChain(offlineCtx, track.fx, panner || trkGain);
-          src.connect(fxEntry);
+          const fxObj = buildTrackFxChain(offlineCtx, track.fx, panner || trkGain);
+          src.connect(fxObj.inputNode);
           if (panner) panner.connect(trkGain);
           trkGain.connect(offMaster);
 
@@ -2813,13 +2864,13 @@
 
       exportChooseMp3Btn.addEventListener("click", async () => {
         closeExportModal();
-        showToast("Rendering & encoding .MP3 mix...");
+        showToast("Rendering & encoding high-quality .MP3 mix...");
         const rendered = await renderMixedBuffer();
         if (!rendered) {
           showToast("No audible clips to export.");
           return;
         }
-        const mp3Blob = encodeMp3(rendered, 192);
+        const mp3Blob = encodeMp3(rendered, 256);
         if (mp3Blob) {
           await saveBlobToComputer(mp3Blob, "StemStudio-Mix.mp3", "audio/mp3", "mp3");
         } else {
@@ -2881,7 +2932,7 @@
             inp.value = String(clamped);
             valSpan.textContent = fmtFn(clamped);
             fxBtn.classList.toggle("has-fx", isFxActive(track.fx));
-            refreshLivePlaybackMix();
+            updateLiveTrackParams(track);
             scheduleAutoSave(450);
           };
 
@@ -2925,8 +2976,8 @@
           e.preventDefault();
           e.stopPropagation();
           track.fx = defaultFx();
+          updateLiveTrackParams(track);
           renderTracks();
-          refreshLivePlaybackMix();
           scheduleAutoSave(300, true);
           showToast(`${track.name} mix reset`);
         });
@@ -2995,6 +3046,7 @@
               clearSelection();
             }
             tracks = tracks.filter(t => t.id !== track.id);
+            updateAllLiveAudibility();
             renderTracks();
             scheduleAutoSave(300);
           });
@@ -3022,14 +3074,9 @@
           muteBtn.title = "Mute Track (Silent during playback & recording)";
           muteBtn.addEventListener("click", () => {
             track.muted = !track.muted;
-            if (isPlaying && !isCountingIn) {
-              const cur = getCurrentPlayhead();
-              playheadSec = cur;
-              anchorTimeSec = cur;
-              startPlayback(cur);
-            } else {
-              renderTracks();
-            }
+            muteBtn.classList.toggle("active", track.muted);
+            updateAllLiveAudibility();
+            drawAllWaveforms();
             scheduleAutoSave(300);
           });
 
@@ -3039,14 +3086,9 @@
           soloBtn.title = "Solo";
           soloBtn.addEventListener("click", () => {
             track.solo = !track.solo;
-            if (isPlaying && !isCountingIn) {
-              const cur = getCurrentPlayhead();
-              playheadSec = cur;
-              anchorTimeSec = cur;
-              startPlayback(cur);
-            } else {
-              renderTracks();
-            }
+            soloBtn.classList.toggle("active", track.solo);
+            updateAllLiveAudibility();
+            drawAllWaveforms();
             scheduleAutoSave(300);
           });
 
@@ -3167,7 +3209,7 @@
             track.volume = clamped;
             volSlider.value = String(clamped);
             volLabel.lastChild.textContent = `${Math.round(clamped * 100)}%`;
-            refreshLivePlaybackMix();
+            updateLiveTrackParams(track);
             drawAllWaveforms();
             scheduleAutoSave(450);
           };
@@ -3216,7 +3258,7 @@
             track.pan = Math.abs(clamped) < 0.015 ? 0 : clamped;
             panSlider.value = String(track.pan);
             panLabel.lastChild.textContent = formatPan(track.pan);
-            refreshLivePlaybackMix();
+            updateLiveTrackParams(track);
             scheduleAutoSave(450);
           };
 
@@ -3333,7 +3375,6 @@
         drawAllWaveforms();
       }
 
-      // Render smooth DAW-style mirrored waveform line instead of blocky bars
       function drawAllWaveforms() {
         pixelsPerSec = DEFAULT_PIXELS_PER_SEC;
         const currentSec = getCurrentPlayhead();
@@ -3397,7 +3438,6 @@
           }
 
           const midY = heightPx * 0.5;
-          // Studio zero-crossing centerline
           ctx.strokeStyle = "rgba(148, 163, 184, 0.2)";
           ctx.lineWidth = 1;
           ctx.beginPath();
@@ -3491,7 +3531,6 @@
             ctx.strokeRect(selX, 18, selW, heightPx - 26);
           }
 
-          // Smooth continuous waveform line while live recording
           if (isRecording && activeRecTrackIds.includes(track.id) && activeRecEnvelope.length > 1) {
             const maxAmpPx = heightPx * 0.36;
             const visiblePts = activeRecEnvelope.filter(
@@ -3553,7 +3592,7 @@
             return;
           }
 
-          const minIntervalMs = isRecording ? 40 : 16;
+          const minIntervalMs = isRecording ? 45 : 16;
           if (!lastDrawUiTime || (nowMs - lastDrawUiTime) >= minIntervalMs) {
             lastDrawUiTime = nowMs;
             updateTimecodeDisplay(cur);
